@@ -11,7 +11,9 @@ Composite: 0.60 * weighted_skill + 0.40 * tfidf
 """
 
 import streamlit as st
+import numpy as np
 from rapidfuzz import fuzz
+from core.role_detector import ROLE_ADJACENT_SKILLS
 
 
 # ---------------------------------------------------------------------------
@@ -77,18 +79,33 @@ SOFT_SKILL_ALIASES = {
 # ---------------------------------------------------------------------------
 
 def _tfidf_similarity(text_a: str, text_b: str) -> float:
-    """Compute TF-IDF cosine similarity between two documents [0, 1]."""
+    """Compute JD-term coverage from TF-IDF vectors for resume and JD."""
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer
-        from sklearn.metrics.pairwise import cosine_similarity
+        from sklearn.preprocessing import normalize
 
         if not text_a.strip() or not text_b.strip():
             return 0.0
 
-        vectorizer = TfidfVectorizer(stop_words="english", max_features=5000)
+        vectorizer = TfidfVectorizer(
+            stop_words="english",
+            max_features=5000,
+            ngram_range=(1, 2),
+            sublinear_tf=True,
+            min_df=1,
+            # With a two-document corpus, 0.95 removes every shared term.
+            max_df=1.0,
+        )
         matrix = vectorizer.fit_transform([text_a, text_b])
-        score = float(cosine_similarity(matrix[0:1], matrix[1:2])[0][0])
-        return max(0.0, min(1.0, score))
+        matrix = normalize(matrix)
+        resume_vec = matrix[0].toarray().flatten()
+        jd_vec = matrix[1].toarray().flatten()
+        total_weight = jd_vec.sum()
+        if total_weight == 0:
+            return 0.0
+        covered = np.minimum(jd_vec, resume_vec * 10).sum()
+        coverage = covered / total_weight
+        return min(1.0, coverage ** 0.65)
     except Exception:
         return 0.0
 
@@ -127,6 +144,11 @@ class AISkillMatcher:
         must_have = list(job_keywords.get("must_have") or [])
         nice_to_have = list(job_keywords.get("nice_to_have") or [])
         all_jd_skills = list(dict.fromkeys(must_have + nice_to_have))  # dedupe, preserve order
+        role_name = archetype_data.get("_archetype_key", "generic") if archetype_data else "generic"
+        adjacent_skills = {
+            skill.casefold().strip()
+            for skill in ROLE_ADJACENT_SKILLS.get(role_name, set())
+        }
 
         # Build priority weight map from archetype
         priority_list = []
@@ -148,6 +170,13 @@ class AISkillMatcher:
             total_weight += weight
 
             is_matched = _fuzzy_match(skill, resume_skills)
+            is_adjacent_match = False
+
+            if not is_matched and skill.casefold().strip() in adjacent_skills:
+                is_adjacent_match = any(
+                    resume_skill.casefold().strip() in adjacent_skills
+                    for resume_skill in resume_skills
+                )
 
             # Soft skills phrase matching fallback
             if not is_matched and resume_text:
@@ -162,6 +191,9 @@ class AISkillMatcher:
             if is_matched:
                 matched_keywords.append(skill)
                 weighted_matched += weight
+            elif is_adjacent_match:
+                matched_keywords.append(skill + " (adjacent)")
+                weighted_matched += weight * 0.5
             else:
                 missing_keywords.append(skill)
 

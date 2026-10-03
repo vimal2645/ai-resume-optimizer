@@ -8,11 +8,11 @@
 
 ---
 
-**AI Resume Optimizer** is a powerful web application that helps job seekers perfectly align their resumes with target job descriptions. Built entirely with local parsing and TF-IDF similarity algorithms, it provides instant ATS scoring, identifies missing skills, and seamlessly injects them directly into your original resume document—all while keeping your data 100% private and API-cost free.
+**AI Resume Optimizer** helps job seekers compare a resume with a target job description, inspect an ATS-style score, and add supported skills to the original resume's Skills section. Resume parsing, scoring, and editing run locally. If Groq or Gemini credentials are configured, optional JD-skill extraction and improvement tips send the job description and related skill text to that provider; resume contents are not sent.
 
 ## ✨ Features
 
-- **📊 Advanced ATS Scoring:** Calculates a weighted compatibility score based on Skill Matching (60%) and TF-IDF Similarity (40%).
+- **📊 ATS Scoring:** Calculates a weighted compatibility score based on Skill Matching (60%) and TF-IDF Similarity (40%).
 - **🧠 Intelligent Role Detection:** Automatically identifies the target job archetype and adjusts the required skills dynamically.
 - **🏷️ Skill Classification:** Categorizes skills into three buckets: *Already Listed*, *Will Be Added* (Optimizable), and *Genuinely Missing*.
 - **🪄 In-Place Resume Editing:** Upload your DOCX or PDF, and the engine will surgically inject missing skills into your existing "Skills" section without destroying the original formatting.
@@ -40,17 +40,19 @@ Ensure you have Python 3 installed on your machine.
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/your-username/ai-resume-optimizer.git
+  git clone https://github.com/vimal2645/ai-resume-optimizer.git
    cd ai-resume-optimizer
    ```
 
-2. **Install dependencies**
+2. **Create a virtual environment**
    ```bash
-   pip install -r requirements.txt
+  python -m venv .venv
    ```
+  On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. On macOS/Linux, use `source .venv/bin/activate`.
 
-3. **Run the application**
+3. **Install dependencies and run the application**
    ```bash
+  python -m pip install -r requirements.txt
    streamlit run app.py
    ```
    The app will instantly open in your default browser at `http://localhost:8501`.
@@ -64,7 +66,7 @@ Ensure you have Python 3 installed on your machine.
 - `.github/workflows/`: Contains GitHub Actions (e.g., `keep_alive.yml` to prevent cloud platforms from sleeping).
 
 ## 🔒 Privacy First
-Unlike many AI tools that send your highly sensitive personal data to OpenAI or Anthropic, this application runs entirely locally. It utilizes a vast, curated internal database of tech skills and advanced Natural Language Processing to score and edit your resume securely.
+Resume files are parsed, scored, and edited locally and are not sent to an LLM. Without optional provider credentials, skill extraction and advice use local fallbacks. If Groq or Gemini credentials are configured, the job description may be sent to that provider for skill extraction, and job-related skills/title may be sent for improvement tips. Review your provider's privacy terms before enabling those integrations.
 
 ---
 <div align="center">

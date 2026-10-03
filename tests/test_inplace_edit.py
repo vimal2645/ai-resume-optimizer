@@ -24,6 +24,7 @@ Test 4 — No forbidden references anywhere in the codebase
 
 import io
 import os
+import re
 import sys
 import glob
 import pytest
@@ -164,13 +165,13 @@ class TestOptimizablePromotion:
         )
 
         optimizable = ["MongoDB"]
-        out_bytes, was_changed, before, after = edit_docx_skills(
+        out_bytes, was_changed, before, after, results = edit_docx_skills(
             original_bytes, optimizable
         )
 
         assert was_changed, "was_changed should be True when skills are added"
-        assert "MongoDB" in after, f"'MongoDB' should appear in the updated skills text; got: {after!r}"
-        assert "MongoDB" not in before, f"'MongoDB' should NOT be in before text; got: {before!r}"
+        assert "mongodb" in after.lower(), f"'MongoDB' should appear in the updated skills text; got: {after!r}"
+        assert "mongodb" not in before.lower(), f"'MongoDB' should NOT be in before text; got: {before!r}"
 
     def test_non_skills_paragraphs_unchanged(self):
         """
@@ -186,7 +187,7 @@ class TestOptimizablePromotion:
         original_paras = _docx_paragraphs(original_bytes)
 
         optimizable = ["MongoDB"]
-        out_bytes, was_changed, before, after = edit_docx_skills(
+        out_bytes, was_changed, before, after, results = edit_docx_skills(
             original_bytes, optimizable
         )
         out_paras = _docx_paragraphs(out_bytes)
@@ -213,7 +214,7 @@ class TestOptimizablePromotion:
         assert "Python" in out_paras[changed_idx], (
             f"Changed paragraph should still contain original skills; got: {out_paras[changed_idx]!r}"
         )
-        assert "MongoDB" in out_paras[changed_idx], (
+        assert "mongodb" in out_paras[changed_idx].lower(), (
             f"Changed paragraph should contain MongoDB; got: {out_paras[changed_idx]!r}"
         )
 
@@ -232,7 +233,7 @@ class TestOptimizablePromotion:
 
         original_bytes = _make_test_docx(skills_line="Python, Django, PostgreSQL, MongoDB")
         optimizable = ["MongoDB"]
-        out_bytes, was_changed, before, after = edit_docx_skills(
+        out_bytes, was_changed, before, after, results = edit_docx_skills(
             original_bytes, optimizable
         )
         # MongoDB already present — nothing should change
@@ -292,7 +293,7 @@ class TestGenuinelyMissing:
         )
 
         # Correct pipeline: genuinely_missing → optimizable=[]
-        out_bytes, was_changed, _, _ = edit_docx_skills(original_bytes, [])
+        out_bytes, was_changed, _, _, _ = edit_docx_skills(original_bytes, [])
 
         assert not was_changed
         full_text = "\n".join(_docx_paragraphs(out_bytes))
@@ -315,7 +316,7 @@ class TestFormatPreservation:
         from docx import Document
 
         original_bytes = _make_test_docx()
-        out_bytes, _, _, _ = edit_docx_skills(original_bytes, ["MongoDB"])
+        out_bytes, _, _, _, _ = edit_docx_skills(original_bytes, ["MongoDB"])
 
         # Must be parseable as a DOCX
         doc = Document(io.BytesIO(out_bytes))
@@ -333,7 +334,7 @@ class TestFormatPreservation:
         if pdf_bytes is None:
             pytest.skip("Could not build test PDF (PyMuPDF not available)")
 
-        out_bytes, _, _, _ = edit_pdf_skills(pdf_bytes, ["MongoDB"])
+        out_bytes, _, _, _, _ = edit_pdf_skills(pdf_bytes, ["MongoDB"])
 
         # Must be parseable as a PDF
         reader = PdfReader(io.BytesIO(out_bytes))
@@ -344,7 +345,7 @@ class TestFormatPreservation:
         from utils.inplace_editor import edit_docx_skills
 
         original_bytes = _make_test_docx()
-        out_bytes, _, _, _ = edit_docx_skills(original_bytes, ["MongoDB"])
+        out_bytes, _, _, _, _ = edit_docx_skills(original_bytes, ["MongoDB"])
 
         # DOCX files are ZIP archives starting with PK\x03\x04
         assert out_bytes[:4] == b"PK\x03\x04", (
@@ -360,7 +361,7 @@ class TestFormatPreservation:
         if pdf_bytes is None:
             pytest.skip("Could not build test PDF")
 
-        out_bytes, _, _, _ = edit_pdf_skills(pdf_bytes, ["MongoDB"])
+        out_bytes, _, _, _, _ = edit_pdf_skills(pdf_bytes, ["MongoDB"])
 
         # PDF files start with %PDF
         assert out_bytes[:4] == b"%PDF", (

@@ -18,6 +18,7 @@ Pipeline:
 import streamlit as st
 import streamlit.components.v1 as components
 from datetime import datetime
+import uuid
 
 # ---------------------------------------------------------------------------
 # Page config (must be first Streamlit call)
@@ -28,6 +29,9 @@ st.set_page_config(
     layout="wide",
     menu_items={"About": "LLM-Free ATS Resume Optimizer — 100% local, zero API costs."},
 )
+
+if "user_session_id" not in st.session_state:
+    st.session_state.user_session_id = str(uuid.uuid4())
 
 # ---------------------------------------------------------------------------
 # Custom CSS
@@ -304,7 +308,7 @@ from core.role_detector import detect_role, extract_top_skills
 from utils.ai_skill_matcher import ai_matcher, _load_keyword_processor
 from utils.document_generator import create_cover_letter_docx, create_ats_report_docx
 from utils.inplace_editor import edit_docx_skills, edit_pdf_skills
-from utils.dynamic_skills import extract_skills_with_llm, update_local_db, generate_improvement_tips
+from utils.dynamic_skills import extract_skills_with_llm, generate_improvement_tips
 import json, os
 
 # Load static data once
@@ -326,14 +330,14 @@ def _load_synonym_map_cached():
 col_logo, col_title = st.columns([1, 6])
 with col_logo:
     if os.path.exists("assets/logo_transparent.png"):
-        st.image("assets/logo_transparent.png", use_column_width=True)
+        st.image("assets/logo_transparent.png", width="stretch")
     elif os.path.exists("logo.png"):
-        st.image("logo.png", use_column_width=True)
+        st.image("logo.png", width="stretch")
     elif os.path.exists("assets/logo.png"):
-        st.image("assets/logo.png", use_column_width=True)
+        st.image("assets/logo.png", width="stretch")
 with col_title:
     st.markdown('<div class="main-header" style="text-align: left; margin-bottom: 0;">whzy-scanner</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header" style="text-align: left;">Upload your resume and the job post.<br>Our engine scores the match instantly — nothing leaves your session until you choose to download.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header" style="text-align: left;">Stop applying blindly with one generic resume.<br>Paste any job description, get an exact JD-matched resume with a real ATS score — and see the difference yourself.</div>', unsafe_allow_html=True)
 
 
 
@@ -430,9 +434,6 @@ if st.button("🚀 Analyze", type="primary"):
                     job_keywords["must_have"] = llm_skills
                     job_keywords["nice_to_have"] = []
                     job_keywords["raw_skills"] = llm_skills
-                    # Still learn new skills not in local DB!
-                    update_local_db(llm_skills)
-                    
                     # Re-run scoring with new LLM skills
                     score_data = ai_matcher.calculate_enhanced_ats_score(
                         resume_skills=resume_out.get("skills_full", resume_out.get("skills", [])),
@@ -583,6 +584,25 @@ if st.session_state.analysis_done:
 
         with c1:
             st.markdown("**📄 Optimised Resume**")
+            st.info(
+                "**📌 What this tool changes:**\n\n"
+                "- Injects JD-matched skills into your Technical Skills section only.\n"
+                "- Nothing else in your resume file is modified — no experience bullets, "
+                "no summary, no dates, no formatting.\n\n"
+                "**✍️ What you must update manually (for best results):**\n\n"
+                "1. **Professional Summary** — add 2–3 keywords from this JD that describe "
+                "your real experience.\n"
+                "2. **Experience bullets** — for each skill we added, add one line in your "
+                "work or project section showing how you used it. Example: "
+                "*'Built REST APIs with FastAPI deployed on AWS.'*\n"
+                "3. **Job titles** — align your target title with the JD (e.g., change "
+                "'Web Developer' to 'Frontend Engineer' if that matches the role).\n"
+                "4. **Dates & duration** — verify your experience timeline matches the JD "
+                "requirement. This tool does not check dates.\n\n"
+                "**Why this matters:** ATS keyword matching gets you past the filter. But "
+                "recruiters read the full resume. Keywords without context look fake. "
+                "Adding real context makes your resume credible AND higher-scoring."
+            )
             st.warning(
                 "⚠️ **Check before applying:** This tool mainly changes and matches skills in keywords "
                 "and is best for scanning. A score of 60% is good for this. If the generated PDF has any "
@@ -617,7 +637,6 @@ if st.session_state.analysis_done:
                     is_pdf = resume_filename.lower().endswith(".pdf")
                     is_docx = resume_filename.lower().endswith(".docx")
 
-                    pdf_bytes = None
                     if is_docx:
                         docx_bytes, was_changed, before, after, results = edit_docx_skills(
                             resume_bytes, skills_to_add
@@ -625,13 +644,6 @@ if st.session_state.analysis_done:
                         out_bytes = docx_bytes
                         mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                         ext = ".docx"
-                        
-                        # Try to seamlessly convert edited DOCX to PDF
-                        from utils.converter import convert_docx_to_pdf
-                        try:
-                            pdf_bytes = convert_docx_to_pdf(docx_bytes)
-                        except Exception as conv_err:
-                            st.warning(f"⚠️ PDF conversion failed, providing optimized DOCX only: {conv_err}")
 
                     elif is_pdf:
                         out_bytes, was_changed, before, after, results = edit_pdf_skills(
@@ -652,36 +664,22 @@ if st.session_state.analysis_done:
                             st.warning(f"⚠️ **{results['added']} skills added, {results['skipped']} skipped** because the page was full: {skipped}")
                         else:
                             st.success(f"✅ All {results.get('added', 0)} skills added successfully without overlapping.")
-                            
-                        with st.expander("🔍 Skills Section Change Preview"):
+
+                    with st.expander("📄 Preview Skills Section Changes"):
+                        if was_changed and before and after:
                             st.markdown("**Before:**")
                             st.code(before, language=None)
                             st.markdown("**After:**")
                             st.code(after, language=None)
+                        else:
+                            st.info("No changes were made to the skills section.")
 
-                    if is_docx and pdf_bytes:
-                        out_name_pdf = resume_filename.rsplit(".", 1)[0] + "_optimized.pdf"
-                        out_name_docx = resume_filename.rsplit(".", 1)[0] + "_optimized.docx"
-                        
-                        st.download_button(
-                            label="📄 Download Optimised (PDF)",
-                            data=pdf_bytes,
-                            file_name=out_name_pdf,
-                            mime="application/pdf",
-                        )
-                        st.download_button(
-                            label="📝 Download Optimised (DOCX)",
-                            data=docx_bytes,
-                            file_name=out_name_docx,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        )
-                    else:
-                        st.download_button(
-                            label="📄 Download Optimised Resume",
-                            data=out_bytes,
-                            file_name=out_name,
-                            mime=mime,
-                        )
+                    st.download_button(
+                        label="📄 Download Optimised Resume",
+                        data=out_bytes,
+                        file_name=out_name,
+                        mime=mime,
+                    )
 
                 except Exception as e:
                     st.error(f"Error applying optimizations: {e}")
@@ -739,6 +737,15 @@ if st.session_state.analysis_done:
         st.write("- ⚠️ **Advisory Only** — skill is in the JD but nowhere in your resume; NOT added to the file")
         st.write("---")
         st.write("**💡 For best results:** Use a single-column, text-selectable PDF resume (no tables or images).")
+        st.write("---")
+        st.write("**💡 How to use this for multiple job applications:**")
+        st.write("1. Group the jobs you want into 3–5 role families (e.g., AI Engineer, Full-Stack, Data Analyst).")
+        st.write("2. Paste one JD from each family into this tool.")
+        st.write("3. Download and save each optimized resume with a clear filename (e.g., `resume_ai_engineer.pdf`).")
+        st.write("4. On platforms like **Naukri** and **Internshala**, upload all versions and pick the right one per application.")
+        st.write("5. On **LinkedIn** and **Wellfound**, optimize your profile for your single strongest role family — you can't switch per application there.")
+        st.write("")
+        st.write("❌ **Do not** use one resume for every application. Recruiters see the keyword mismatch immediately.")
 
 # ---------------------------------------------------------------------------
 # Adsterra Banner Ad (bottom)

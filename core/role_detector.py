@@ -16,6 +16,31 @@ _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_ARCHETYPE_THRESHOLD = 4
 MIN_ARCHETYPE_MARGIN = 2
 
+ROLE_ADJACENT_SKILLS = {
+    "frontend_engineer": {
+        "react", "react.js", "vue", "vue.js", "angular", "svelte",
+        "next.js", "nuxt.js", "node.js", "javascript", "typescript",
+        "html", "css", "sass", "scss", "tailwind", "webpack",
+        "vite", "figma", "sketch", "adobe xd", "ux design", "ui design",
+        "responsive design", "accessibility", "wcag",
+    },
+    "backend_engineer": {
+        "python", "java", "go", "node.js", "fastapi", "flask", "django",
+        "spring", "express", "rest api", "graphql", "grpc", "postgresql",
+        "mysql", "mongodb", "redis", "docker", "kubernetes", "aws",
+    },
+    "data_scientist": {
+        "python", "r", "sql", "pandas", "numpy", "scikit-learn",
+        "tensorflow", "pytorch", "machine learning", "data analysis",
+        "statistical analysis", "power bi", "tableau",
+    },
+    "ai_engineer": {
+        "python", "pytorch", "tensorflow", "llm", "nlp", "rag",
+        "langchain", "hugging face", "machine learning", "deep learning",
+        "generative ai", "prompt engineering", "embeddings",
+    },
+}
+
 
 def _load_archetypes() -> dict:
     path = os.path.join(_BASE, "data", "role_archetypes.json")
@@ -100,7 +125,8 @@ def detect_role(jd_text: str, archetypes: dict = None, synonym_map: dict = None)
     if best_score < MIN_ARCHETYPE_THRESHOLD:
         best_role = "generic"
 
-    archetype_data = archetypes.get(best_role, archetypes.get("generic", {}))
+    archetype_data = dict(archetypes.get(best_role, archetypes.get("generic", {})))
+    archetype_data["_archetype_key"] = best_role
 
     return {
         "archetype_name": best_role,

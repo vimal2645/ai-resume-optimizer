@@ -100,6 +100,7 @@
     "vue js": "vue",
     "nodejs": "node.js",
     "node js": "node.js",
+    "node": "node.js",
     "expressjs": "express",
     "express js": "express",
     "nextjs": "next.js",

@@ -37,6 +37,21 @@ import streamlit as st
 # ---------------------------------------------------------------------------
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+JD_FALSE_POSITIVE_BLOCKLIST = {
+    "streaming", "communication", "management", "writing", "reading",
+    "planning", "organization", "collaboration", "teamwork", "leadership",
+    "adaptability", "creativity", "innovation", "attention to detail",
+    "problem solving", "critical thinking", "presentation",
+    "presentation skills", "negotiation", "time management", "multitasking",
+    "self-motivated", "team player", "emotional intelligence", "eq",
+    "layout", "motion", "color theory", "composition",
+    "research", "experiment", "debug", "optimize", "improve",
+    "explore", "learn", "understand", "solve", "build",
+    "ship", "own", "take ownership", "product thinking",
+    "curiosity", "fundamentals", "problem-solving",
+    "programming fundamentals", "hands-on",
+}
+
 
 def _load_json(relative_path: str):
     full = os.path.join(_BASE, relative_path)
@@ -102,6 +117,22 @@ SKILL_SECTIONS = {"skills", "experience", "projects", "certifications", "achieve
 # Text extraction
 # ---------------------------------------------------------------------------
 
+def _split_merged_tokens(text: str) -> str:
+    """Split known technical terms merged into adjacent PDF/DOCX words."""
+    tech_words = [
+        "Databases", "Tools", "DevOps", "Projects", "Certifications",
+        "SQLite", "MongoDB", "PostgreSQL", "MySQL", "Docker", "Kubernetes",
+        "Swagger", "Grafana", "JWT", "Auth", "RAG", "LLM",
+    ]
+    for word in tech_words:
+        if word == "Auth":
+            pattern = rf'(?<![oO])(?<=[A-Za-z])(?={re.escape(word)})'
+        else:
+            pattern = rf'(?<=[A-Za-z])(?={re.escape(word)})'
+        text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
+    return text
+
+
 def extract_text_from_pdf(file_bytes: bytes) -> str:
     """Extract text from PDF using pypdf (replaces PyPDF2)."""
     try:
@@ -112,7 +143,7 @@ def extract_text_from_pdf(file_bytes: bytes) -> str:
         for page in reader.pages:
             txt = page.extract_text()
             if txt:
-                pages.append(txt)
+                pages.append(_split_merged_tokens(txt))
         return "\n".join(pages).strip()
     except Exception:
         return ""
@@ -133,7 +164,7 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
                 for cell in row.cells:
                     if cell.text.strip():
                         parts.append(cell.text)
-        return "\n".join(parts).strip()
+        return _split_merged_tokens("\n".join(parts).strip())
     except Exception:
         return ""
 
@@ -196,9 +227,13 @@ def apply_synonyms(text: str, synonym_map: dict = None) -> str:
         synonym_map = SYNONYM_MAP
 
     text_lower = text.lower()
-    for alias, canonical in synonym_map.items():
+    for alias, canonical in sorted(
+        synonym_map.items(), key=lambda item: len(item[0]), reverse=True
+    ):
         # Use word-boundary aware replacement (alias may be multi-word)
-        pattern = r'(?<!\w)' + re.escape(alias) + r'(?!\w)'
+        start_boundary = r'(?<![\w.])' if alias.lower() == "js" else r'(?<!\w)'
+        end_boundary = r'(?![\w.])' if alias.lower() == "node" else r'(?!\w)'
+        pattern = start_boundary + re.escape(alias) + end_boundary
         text_lower = re.sub(pattern, canonical, text_lower, flags=re.IGNORECASE)
     return text_lower
 
@@ -272,6 +307,7 @@ def extract_skills_from_text(text: str, keyword_processor=None, allow_concatenat
     # global substring scan would turn "electron" or "go" inside unrelated
     # prose into false required skills.
     text_lower = normalised.lower()
+
     compact_sources = []
     if allow_concatenated:
         for line in text_lower.splitlines() or [text_lower]:
@@ -288,12 +324,16 @@ def extract_skills_from_text(text: str, keyword_processor=None, allow_concatenat
         if skill_lower in COMMON_WORDS_BLOCKLIST:
             continue
         boundary_match = re.search(r'(?<!\w)' + re.escape(skill_lower) + r'(?!\w)', text_lower)
+        node_js_match = (
+            skill_lower == "node.js"
+            and re.search(r'(?<!\w)node\.js(?!\w)', text_lower)
+        )
         compact_skill = re.sub(r"[^a-z0-9]+", "", skill_lower)
         concatenated_match = any(
             len(compact_skill) >= 4 and compact_skill in source
             for source in compact_sources
         )
-        if boundary_match or concatenated_match:
+        if boundary_match or concatenated_match or node_js_match:
             found.add(skill)
 
     filtered = {skill for skill in found if skill.lower() not in COMMON_WORDS_BLOCKLIST}
@@ -565,6 +605,10 @@ def parse_job_description(job_text: str, keyword_processor=None) -> dict:
         keyword_processor,
         allow_concatenated=True,
     )
+    raw_skills = [
+        skill for skill in raw_skills
+        if skill.strip().lower() not in JD_FALSE_POSITIVE_BLOCKLIST
+    ]
 
     # Heuristic split: first ⅔ of skills are "must-have" (appear earlier in text)
     split_idx = max(1, len(raw_skills) // 3 * 2)

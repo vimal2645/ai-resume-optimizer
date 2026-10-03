@@ -157,86 +157,30 @@ def edit_docx_skills(
     # ── Append to the last run of the target paragraph ────────────────────
     skills_text_before = original_text.strip()
     addition = separator + separator.join(new_skills)
-
-    # ── Iterative 1-Page Fitting ──────────────────────────────────────────────
     from docx.shared import Pt
-    import fitz
-    from utils.converter import convert_docx_to_pdf
     import copy
 
     if not target_para.runs:
         target_para.add_run()
-    
-    # Try to find original font size, default to 11
-    start_pt = 11.0
-    for r in target_para.runs:
-        if r.font.size is not None:
-            start_pt = r.font.size.pt
-            break
-            
-    current_pt = start_pt
-    final_skills = list(new_skills)
-    skipped_skills = []
-    
-    while True:
-        # Clone doc to test this iteration
-        test_out = io.BytesIO()
-        doc.save(test_out)
-        test_out.seek(0)
-        
-        test_doc = docx.Document(test_out)
-        test_para = test_doc.paragraphs[target_idx]
-        
-        addition = separator + separator.join(final_skills)
-        target_run = test_para.runs[-1]
-        target_run.text += addition
-        target_run.font.size = Pt(current_pt)
-        
-        # Save to bytes for conversion
-        iter_out = io.BytesIO()
-        test_doc.save(iter_out)
-        iter_out.seek(0)
-        iter_bytes = iter_out.read()
-        
-        # Check PDF page count
-        try:
-            pdf_bytes = convert_docx_to_pdf(iter_bytes)
-            pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-            page_count = pdf_doc.page_count
-            pdf_doc.close()
-        except Exception:
-            # If conversion fails in environment, we cannot enforce 1-page. Just accept it.
-            page_count = 1
-            
-        if page_count == 1:
-            # It fits! Apply to the real doc
-            real_run = target_para.runs[-1]
-            real_run.text += addition
-            real_run.font.size = Pt(current_pt)
-            break
-            
-        # It overflowed to page 2.
-        if current_pt > 8.0:
-            current_pt -= 0.5
-        else:
-            # Truncate one skill and keep trying at 8.0pt
-            if final_skills:
-                skipped_skills.append(final_skills.pop())
-            else:
-                break
-                
+    last_run = target_para.runs[-1]
+    new_run = target_para.add_run(addition)
+    if last_run._element.rPr is not None:
+        new_run._element.rPr = copy.deepcopy(last_run._element.rPr)
+    if len(target_para.text) > 200:
+        new_run.font.size = Pt(9)
+
     skills_text_after = target_para.text.strip()
     out = io.BytesIO()
     doc.save(out)
     out.seek(0)
-    
+
     results = {
-        "added": len(new_skills) - len(skipped_skills),
-        "skipped": len(skipped_skills),
-        "skipped_names": skipped_skills,
-        "reason": "DOCX 1-page limit reached" if skipped_skills else ""
+        "added": len(new_skills),
+        "skipped": 0,
+        "skipped_names": [],
+        "reason": "",
     }
-    
+
     return out.read(), True, skills_text_before, skills_text_after, results
 
 

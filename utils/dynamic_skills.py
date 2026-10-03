@@ -1,3 +1,4 @@
+# Session-only skill extraction. No persistence to disk. This prevents cross-user data leakage and file-lock corruption under concurrent load.
 import json
 import os
 import streamlit as st
@@ -95,7 +96,7 @@ def _call_llms(prompt, is_extraction=True, start_time=None, time_budget=30.0):
 
     return None
 
-def extract_skills_with_llm(jd_text: str, start_time=None, time_budget=30.0) -> list | None:
+def extract_skills_with_llm(jd_text: str, start_time=None, time_budget=30.0):
     """
     Calls LLM API to extract professional and technical skills from the JD.
     Returns a list of skills, or None if API key is missing or limit is reached.
@@ -159,32 +160,3 @@ def generate_improvement_tips(target_skills: list, job_title: str, are_missing: 
     
     return response_text
 
-def update_local_db(new_skills: list):
-    """
-    Appends genuinely new skills to the local skills_db.json file for future offline use.
-    """
-    if not new_skills:
-        return
-        
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    db_path = os.path.join(base, "data", "skills_db.json")
-    
-    try:
-        with open(db_path, "r", encoding="utf-8") as f:
-            skills_db = json.load(f)
-            
-        initial_len = len(skills_db)
-        
-        # Add new skills, keeping it case-insensitive unique
-        existing_lower = {s.lower() for s in skills_db}
-        for skill in new_skills:
-            if skill.lower() not in existing_lower:
-                skills_db.append(skill.lower())
-                existing_lower.add(skill.lower())
-                
-        if len(skills_db) > initial_len:
-            with open(db_path, "w", encoding="utf-8") as f:
-                json.dump(skills_db, f, indent=2)
-            print(f"Added {len(skills_db) - initial_len} new skills to local database.")
-    except Exception as e:
-        print(f"Failed to update local DB: {e}")

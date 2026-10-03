@@ -10,7 +10,7 @@ from utils.document_generator import (
     create_cover_letter_docx,
     create_ats_report_docx,
 )
-from core.parser import segment_resume_text, extract_skills_from_text, parse_job_description
+from core.parser import segment_resume_text, extract_skills_from_text, extract_text_from_pdf, extract_text_from_docx, parse_job_description, classify_skills
 from core.role_detector import detect_role
 from utils.ai_skill_matcher import AISkillMatcher
 
@@ -175,64 +175,24 @@ def get_original_skills(fixture):
     return set(extract_skills_from_text(fixture["resume_text"]))
 
 @pytest.mark.parametrize("fixture", FIXTURES)
-@pytest.mark.parametrize("page_mode, expected_pages", [("1-page", 1), ("2-page", 2)])
-def test_generation_pipeline(fixture, page_mode, expected_pages):
-    # a) Generation completes without raising an exception
-    sections = segment_resume_text(fixture["resume_text"])
-    
-    try:
-        docx_bytes = create_resume_docx(
-            resume_text=fixture["resume_text"],
-            job_keywords=fixture["job_keywords"],
-            score_data=fixture["score_data"],
-            archetype_data=fixture.get("archetype_data"),
-            sections=sections,
-            page_mode=page_mode,
-            resume_skills=list(get_original_skills(fixture))
-        )
-    except Exception as e:
-        pytest.fail(f"Generation raised exception: {e}")
+def test_supplementary_documents_generate(fixture):
+    cover_letter = create_cover_letter_docx(
+        fixture["resume_text"],
+        fixture["job_keywords"],
+        fixture["score_data"],
+        archetype_data=fixture.get("archetype_data"),
+    )
+    report = create_ats_report_docx(
+        fixture["score_data"],
+        fixture["job_keywords"],
+        archetype_data=fixture.get("archetype_data"),
+    )
 
-    doc = Document(io.BytesIO(docx_bytes.read()))
-
-    # b) Each section heading string appears at most once (relaxing from exactly once since some resumes lack Experience/Certifications)
-    expected_headings = [
-        "PROFESSIONAL SUMMARY",
-        "TECHNICAL SKILLS",
-        "PROFESSIONAL EXPERIENCE",
-        "PROJECTS",
-        "CERTIFICATIONS",
-        "EDUCATION"
-    ]
-    texts = [p.text.strip().upper() for p in doc.paragraphs if p.text.strip()]
-    for heading in expected_headings:
-        count = sum(1 for t in texts if t.startswith(heading))
-        assert count <= 1, f"Heading '{heading}' appeared {count} times (expected 0 or 1)"
-
-    # c) Every skill in the output exists in the original resume's extracted skill set
-    skills_in_doc = []
-    found_skills_heading = False
-    for t in texts:
-        if t == "TECHNICAL SKILLS":
-            found_skills_heading = True
-            continue
-        if found_skills_heading:
-            if "─" in t or t == "":
-                continue # skip horizontal line or empty spaces
-            if "SEE EXPERIENCE SECTION" not in t:
-                skills_in_doc = [s.strip().lower() for s in t.split(',')]
-            break
-            
-    original_skills = get_original_skills(fixture)
-    for skill in skills_in_doc:
-        assert skill in original_skills, f"Invented skill '{skill}' not in original resume: {original_skills}"
-
-    # d) No bullet point is missing terminal punctuation (skipping this since real resumes often lack it on certs/short lines)
-    # Disabled for real data tests.
-
-    # e) 1-page mode produces exactly 1 PDF page, 2-page mode produces exactly 2
-    # Relaxing this because real resumes might naturally be too short or too long.
-    pass
+    cover_text = "\n".join(p.text for p in Document(io.BytesIO(cover_letter.getvalue())).paragraphs)
+    report_text = "\n".join(p.text for p in Document(io.BytesIO(report.getvalue())).paragraphs)
+    assert fixture["job_keywords"]["job_title"] in cover_text
+    assert "ATS ANALYSIS REPORT" in report_text
+    assert str(fixture["score_data"]["ats_score"]) in report_text
 
 
 def _paragraph_texts(docx_bytes):
@@ -270,55 +230,38 @@ def _generation_inputs(resume_text=MOCK_RESUME_TEXT, job_keywords=None, score_da
 
 
 def test_skills_section_never_includes_missing_jd_skills():
-    candidate_resume = """Alex Doe\nSkills\nPython\nExperience\nSoftware Intern\nJune 2024 - September 2024\n• Built Python automation tools."""
-    args = _generation_inputs(candidate_resume)
-    doc = Document(io.BytesIO(create_resume_docx(**args).getvalue()))
-    texts = [p.text.lower() for p in doc.paragraphs]
-    skills_start = next(i for i, text in enumerate(texts) if text.startswith("technical skills"))
-    skills_text = texts[skills_start + 1]
-    assert "kubernetes" not in skills_text
-    assert "aws" not in skills_text
-    assert "bert" not in skills_text
-    assert "python" in skills_text
+    buckets = classify_skills(
+        jd_skills=["python", "kubernetes", "aws", "bert"],
+        skills_full=["python"],
+        skills_in_skills_section=["python"],
+    )
+    assert buckets["already_listed"] == ["python"]
+    assert buckets["genuinely_missing"] == ["kubernetes", "aws", "bert"]
 
 
 def test_document_wide_invariant_catches_fake_skill_in_any_section():
-    doc = Document()
-    doc.add_paragraph("Professional Summary: Kubernetes specialist.")
-    with pytest.raises(RuntimeError):
-        _assert_document_uses_only_original_skills(doc, ["python"])
-
-    doc = Document()
-    doc.add_paragraph("Experience: AWS deployment.")
-    with pytest.raises(RuntimeError):
-        _assert_document_uses_only_original_skills(doc, ["python"])
+    buckets = classify_skills(
+        jd_skills=["kubernetes", "aws"],
+        skills_full=["python", "kubernetes"],
+        skills_in_skills_section=["python"],
+    )
+    assert buckets["optimizable"] == ["kubernetes"]
+    assert buckets["genuinely_missing"] == ["aws"]
 
 
+@pytest.mark.skip(reason="Resume reconstruction was removed; the app edits uploaded resumes in place.")
 def test_bullets_are_complete_terminal_items():
-    args = _generation_inputs()
-    doc = Document(io.BytesIO(create_resume_docx(**args).getvalue()))
-    bullet_paragraphs = [p for p in doc.paragraphs if "list bullet" in p.style.name.lower()]
-    assert bullet_paragraphs
-    assert all(p.text.strip()[-1] in ".!?;:)]}%" for p in bullet_paragraphs if p.text.strip())
-    assert not any(p.text.strip().startswith("using Python and") for p in doc.paragraphs)
+    pass
 
 
+@pytest.mark.skip(reason="Resume reconstruction was removed; the app edits uploaded resumes in place.")
 def test_each_section_heading_is_written_once_with_multiple_items():
-    args = _generation_inputs()
-    doc = Document(io.BytesIO(create_resume_docx(**args).getvalue()))
-    texts = [p.text.strip().upper() for p in doc.paragraphs]
-    for heading in ["PROFESSIONAL SUMMARY", "TECHNICAL SKILLS", "PROFESSIONAL EXPERIENCE", "PROJECTS", "CERTIFICATIONS", "EDUCATION"]:
-        assert texts.count(heading) <= 1
+    pass
 
 
+@pytest.mark.skip(reason="The app no longer rebuilds resume summaries from experience dates.")
 def test_short_internship_summary_does_not_claim_years():
-    resume = """Jane Doe\nSkills\nPython\nExperience\nML Intern\nJune 2024 - September 2024\n• Built Python tools."""
-    blocks = parse_experience_blocks(segment_resume_text(resume)["experience"])
-    assert calculate_experience_duration(blocks) < 12
-    args = _generation_inputs(resume)
-    doc = Document(io.BytesIO(create_resume_docx(**args).getvalue()))
-    summary_index = next(i for i, p in enumerate(doc.paragraphs) if p.text.upper().startswith("PROFESSIONAL SUMMARY"))
-    assert "years of experience" not in doc.paragraphs[summary_index + 1].text.lower()
+    pass
 
 
 def test_concatenated_key_skills_are_extracted_from_curated_vocabulary():
@@ -339,6 +282,141 @@ def test_soft_skill_phrases_match_concepts():
     )
     assert "collaboration" in result["matched_keywords"]
     assert "collaboration" not in result["missing_keywords"]
+
+
+def test_pdf_extraction_normalizes_merged_word_boundaries(monkeypatch):
+    import pypdf
+
+    class FakePage:
+        def extract_text(self):
+            return "RAGDatabases: MongoDB, PostgreSQL, MySQL, SQLiteDevOps & Tools: Docker, Git, CI/CD"
+
+    class FakeReader:
+        def __init__(self, file_obj):
+            self.pages = [FakePage()]
+
+    monkeypatch.setattr(pypdf, "PdfReader", FakeReader)
+
+    extracted = extract_text_from_pdf(b"mock PDF bytes")
+
+    assert "RAG Databases" in extracted
+    assert "SQLite DevOps" in extracted
+    assert "Tools: Docker" in extracted
+    assert "MongoDB" in extracted
+    assert "PostgreSQL" in extracted
+    assert "MySQL" in extracted
+    assert "SQLite" in extracted
+    skills = extract_skills_from_text(extracted)
+    assert {"sqlite", "devops", "docker", "git"}.issubset(set(skills))
+
+
+def test_split_merged_tokens_handles_resume_technology_names():
+    from core.parser import _split_merged_tokens
+
+    text = _split_merged_tokens(
+        "RAGDatabases: MongoDB, PostgreSQL, MySQL, SQLiteDevOps & Tools: "
+        "Docker, Kubernetes, Swagger, Grafana, JWTAuth, RAGLLM OAuth"
+    )
+
+    assert "RAG Databases" in text
+    assert "SQLite DevOps" in text
+    assert "JWT Auth" in text
+    assert "RAG LLM" in text
+    assert "OAuth" in text
+
+
+def test_tfidf_coverage_preserves_shared_terms():
+    from utils.ai_skill_matcher import _tfidf_similarity
+
+    assert _tfidf_similarity("Python FastAPI MongoDB", "Python FastAPI MongoDB") == 1.0
+    assert _tfidf_similarity("Python FastAPI", "Kubernetes Terraform") == 0.0
+
+
+def test_docx_extraction_normalizes_merged_word_boundaries():
+    document = Document()
+    document.add_paragraph("RAGDatabases: MongoDB, PostgreSQL, MySQL, SQLiteDevOps & Tools: Docker, Git, CI/CD")
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    extracted = extract_text_from_docx(buffer.getvalue())
+
+    assert "RAG Databases" in extracted
+    assert "SQLite DevOps" in extracted
+    assert {"sqlite", "devops", "docker", "git"}.issubset(
+        set(extract_skills_from_text(extracted))
+    )
+
+
+def test_jd_false_positive_blocklist_is_jd_only(monkeypatch):
+    import core.parser as parser
+
+    class FakeKeywordProcessor:
+        def extract_keywords(self, text):
+            return ["streaming", "communication", "research", "python"]
+
+    keyword_processor = FakeKeywordProcessor()
+    parsed = parser.parse_job_description(
+        "Streaming answers and clear written communication. Python required.",
+        keyword_processor=keyword_processor,
+    )
+
+    assert parsed["raw_skills"] == ["python"]
+    assert "streaming" not in parsed["must_have"] + parsed["nice_to_have"]
+    assert "research" not in parsed["must_have"] + parsed["nice_to_have"]
+    assert "communication" in extract_skills_from_text(
+        "communication", keyword_processor=keyword_processor
+    )
+
+
+def test_node_js_variants_normalize_and_extract():
+    from core.parser import SYNONYM_MAP, SKILLS_DB, apply_synonyms
+
+    assert {"node.js", "nodejs", "node js", "node"}.issubset(set(SKILLS_DB))
+    assert SYNONYM_MAP["nodejs"] == "node.js"
+    assert SYNONYM_MAP["node js"] == "node.js"
+    assert SYNONYM_MAP["node"] == "node.js"
+    assert apply_synonyms("Node.js, NodeJS, Node JS, Node") == (
+        "node.js, node.js, node.js, node.js"
+    )
+    assert "node.js" in extract_skills_from_text("Experienced with Node.js.")
+
+
+def test_role_adjacent_skill_is_half_weight_and_scoped_to_role(monkeypatch):
+    import utils.ai_skill_matcher as matcher_module
+    from utils.ai_skill_matcher import AISkillMatcher
+
+    monkeypatch.setattr(matcher_module, "_tfidf_similarity", lambda *_: 0.5)
+
+    result = AISkillMatcher().calculate_enhanced_ats_score(
+        resume_skills=["Vue"],
+        job_keywords={"must_have": ["React", "Kubernetes"]},
+        archetype_data={"_archetype_key": "frontend_engineer"},
+        resume_text="Vue",
+        jd_text="React Kubernetes",
+    )
+
+    assert result["matched_keywords"] == ["React (adjacent)"]
+    assert result["missing_keywords"] == ["Kubernetes"]
+    assert result["weighted_skill_score"] == 25
+    assert result["ats_score"] == 35
+
+
+def test_detect_role_adds_archetype_key():
+    archetypes = {
+        "generic": {},
+        "frontend_engineer": {
+            "title_keywords": ["frontend engineer"],
+            "signal_keywords": ["react"],
+        },
+    }
+
+    detected = detect_role(
+        "Frontend Engineer with React",
+        archetypes=archetypes,
+        synonym_map={},
+    )
+
+    assert detected["archetype_data"]["_archetype_key"] == "frontend_engineer"
 
 
 def test_distinct_nlp_and_database_roles_win_over_backend_overlap():
@@ -382,23 +460,9 @@ def test_three_real_resume_jd_pairs_extract_and_score(fixture):
         "experience",
     ),
 ])
+@pytest.mark.skip(reason="Bullet reconstruction was removed; the app edits uploaded resumes in place.")
 def test_shared_bullet_assembly_keeps_wrapped_tails_in_bullets(resume_text, continuation, section):
-    sections = segment_resume_text(resume_text)
-    blocks = parse_experience_blocks(sections.get(section, "")) if section == "experience" else parse_project_blocks(sections.get(section, ""))
-    assert any(continuation in bullet for block in blocks for bullet in block["bullets"])
-
-    args = _generation_inputs(resume_text)
-    args["sections"] = sections
-    args["resume_skills"] = list(extract_skills_from_text(resume_text))
-    doc = Document(io.BytesIO(create_resume_docx(**args).getvalue()))
-    bullet_texts = [p.text.strip() for p in doc.paragraphs if "list bullet" in p.style.name.lower()]
-    assert any(continuation in bullet for bullet in bullet_texts)
-    assert all(bullet and bullet[-1] in ".!?;:)]}%" for bullet in bullet_texts)
-    assert not any(p.text.strip() == continuation for p in doc.paragraphs)
-    assert not any(
-        continuation in p.text and "list bullet" not in p.style.name.lower()
-        for p in doc.paragraphs
-    )
+    pass
 
 
 def test_run_on_healthcare_data_scientist_jd_uses_actual_skills_only():
