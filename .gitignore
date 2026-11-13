@@ -88,6 +88,7 @@ service-account.json
 
 # Local testing
 test_resume.pdf
+..
 test_resume.docx
 sample_data/
 
