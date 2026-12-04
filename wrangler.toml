@@ -1,0 +1,48 @@
+name = "whzy-scanner"
+main = "src/worker.ts"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Dedicated D1 database for users, credits, resumes metadata & application tracker
+[[d1_databases]]
+binding = "DB"
+database_name = "whzy-scanner-db"
+database_id = "d0f4cac9-dc08-4cdb-83ef-d5b3a2fa8f14"
+migrations_dir = "migrations"
+
+# Dedicated KV namespaces for JD caching, AI output caching & rate limits
+[[kv_namespaces]]
+binding = "JD_CACHE"
+id = "e2f61842f3a6480ea68683fe1525db24"
+
+[[kv_namespaces]]
+binding = "AI_CACHE"
+id = "ccd93b5d48a34988994acde50afa7f75"
+
+[[kv_namespaces]]
+binding = "LIMITS"
+id = "75932e16e6ed43438e5cdcb1ee55f5a1"
+
+# Optional R2 bucket for storing large resume files (up to 5MB).
+# Enable R2 in Cloudflare Dashboard -> run `npx wrangler r2 bucket create whzy-scanner-resumes` -> uncomment below.
+# Until enabled, Resume Vault stores files <= 750KB cleanly in D1.
+# [[r2_buckets]]
+# binding = "RESUMES_BUCKET"
+# bucket_name = "whzy-scanner-resumes"
+
+# Cloudflare Workers AI binding (built-in embeddings & fallback LLM)
+[ai]
+binding = "AI"
+
+[vars]
+APP_NAME = "whzy-scanner"
+DEFAULT_FREE_SCANS = "3"
+DEFAULT_FREE_CREDITS = "2"
+TURNSTILE_ENABLED = "false"
+ALLOW_DEMO_BILLING = "false"
+

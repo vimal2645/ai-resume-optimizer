@@ -41,8 +41,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -88,8 +88,13 @@ service-account.json
 
 # Local testing
 test_resume.pdf
-..
 test_resume.docx
 sample_data/
 
 .streamlit/
+
+# Node / Cloudflare Workers / Vite
+node_modules/
+dist/
+.wrangler/
+.dev.vars

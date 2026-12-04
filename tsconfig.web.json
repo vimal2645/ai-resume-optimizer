@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+    "strict": true,
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": [
+    "web/**/*.ts",
+    "src/lib/types.ts",
+    "src/lib/skills.ts",
+    "src/lib/parser.ts",
+    "src/lib/matcher.ts",
+    "tests_ts/docEngine.test.ts"
+  ]
+}

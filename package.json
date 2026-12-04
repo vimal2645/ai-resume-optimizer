@@ -1,0 +1,30 @@
+{
+  "name": "ai-resume-optimizer-cf",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build:web && wrangler dev",
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "build": "npm run build:web",
+    "deploy": "npm run build:web && wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply whzy-scanner-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply whzy-scanner-db --remote"
+  },
+  "dependencies": {
+    "docx": "^9.5.0",
+    "hono": "^4.7.10",
+    "jszip": "^3.10.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250409.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.6",
+    "vitest": "^3.1.1"
+  }
+}

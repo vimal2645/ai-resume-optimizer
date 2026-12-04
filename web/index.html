@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>whzy-scanner — ATS & Career Tailoring Workspace</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="bg-fx">
+    <div class="glow g1"></div>
+    <div class="glow g2"></div>
+    <div class="glow g3"></div>
+  </div>
+
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/logo_transparent.png" alt="whzy-scanner" onerror="this.style.display='none'" />
+        <div>
+          <h1>whzy-scanner</h1>
+          <p>Cloudflare-native ATS Audit, One-Click Resume Tailoring & Application Workspace</p>
+        </div>
+      </div>
+
+      <nav class="nav-actions">
+        <button class="tab-btn active" data-view="optimizer">Analyzer & Tailor</button>
+        <button class="tab-btn" data-view="pricing">Pricing & Plans</button>
+        <button class="tab-btn" data-view="vault">Resume Vault</button>
+        <button class="tab-btn" data-view="tracker">Application Tracker</button>
+        <button class="ghost-btn" id="testAiBtn">Test AI</button>
+        <button class="ghost-btn" id="byokBtn">BYOK Key</button>
+        <button class="primary-btn" id="authBtn" style="padding:8px 14px;font-size:13px;">Sign In</button>
+      </nav>
+    </header>
+
+    <!-- VIEW: OPTIMIZER -->
+    <main id="view-optimizer">
+      <div id="authBanner" class="alert warn row-gap" style="justify-content:space-between;margin:0 0 16px;">
+        <div>
+          <strong>Sign in required before scanning:</strong> Create a free account with your email to unlock <strong>3 free ATS scans</strong> &amp; <strong>2 AI Tailor credits</strong>. All subscriptions are tied strictly to your email.
+        </div>
+        <button type="button" class="primary-btn" id="bannerSignInBtn" style="padding:8px 14px;font-size:13px;">Sign In / Create Account</button>
+      </div>
+      <div class="grid-2">
+        <section class="panel">
+          <h3>1. Upload Resume (PDF or DOCX)</h3>
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="resumeInput" accept=".pdf,.docx" hidden />
+            <div id="fileLabel">Drop your PDF or DOCX here, or click to browse</div>
+            <div class="muted" style="margin-top:6px;">Parsed locally in your browser — zero upload needed for free scoring.</div>
+          </div>
+          <div id="fileMeta" class="muted" style="margin-top:10px;"></div>
+        </section>
+
+        <section class="panel">
+          <h3>2. Target Job Description</h3>
+          <div class="url-row">
+            <input type="url" id="jdUrlInput" placeholder="Optional: https://... job posting URL to auto-import" />
+            <button class="ghost-btn" id="fetchUrlBtn">Fetch URL</button>
+          </div>
+          <textarea id="jdInput" placeholder="Paste the full job description here..."></textarea>
+        </section>
+      </div>
+
+      <div class="row-gap" style="margin-top:16px;justify-content:space-between;">
+        <div class="row-gap">
+          <button class="primary-btn" id="analyzeBtn">Analyze Resume (3 Free Max)</button>
+          <span id="analyzeStatus" class="muted"></span>
+        </div>
+        <div class="row-gap">
+          <span id="quotaBadge" class="quota-pill">Sign in required (3 free scans)</span>
+          <button class="ghost-btn" id="openPricingBtn">Upgrade Plan</button>
+        </div>
+      </div>
+
+      <section id="resultsSection" class="hidden">
+        <div class="grid-5" id="metricsRow"></div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Top Ranked Fixes & Diagnostics</h3>
+            <div id="fixesContainer"></div>
+            <div id="auditContainer" style="margin-top:14px;"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Three-Bucket Skill Classification</h3>
+            <div id="bucketsContainer"></div>
+          </div>
+        </div>
+
+        <section class="panel" style="margin-top:20px;border-color:rgba(240,169,59,0.45);">
+          <div class="row-gap" style="justify-content:space-between;">
+            <div>
+              <div class="chip opt" style="margin:0 0 6px 0;">PREMIUM FEATURE</div>
+              <h3 style="margin-bottom:4px;">AI Full-Resume Tailor (Summary + Experience Bullets + Skills)</h3>
+              <p class="muted" style="margin:0;">Uses automatic 3-tier AI fallback (Groq → Gemini → Workers AI): Tier 1 generates, Tier 2/3 run only if Tier 1 fails. Rewrites your full resume for this JD and displays everything right here.</p>
+            </div>
+            <div class="row-gap">
+              <button class="primary-btn" id="tailorFullBtn">AI Tailor Full Resume</button>
+              <button class="ghost-btn hidden" id="revertFullBtn">Revert AI Edits</button>
+            </div>
+          </div>
+          <div id="fullTailorOutput" style="margin-top:12px;"></div>
+        </section>
+
+        <div class="grid-2" style="margin-top:20px;">
+          <section class="panel">
+            <h3>One-Click Resume Builder & Export</h3>
+            <p class="muted">Applies your selected skills, tailored summary, and any bullet rewrites you clicked "Apply to Resume" on.</p>
+            <div id="projectedScoreBanner"></div>
+            <div id="skillPicker"></div>
+            <div id="appliedEditsSummary" class="muted" style="margin:8px 0;"></div>
+            <div class="row-gap" style="margin:12px 0;">
+              <button class="primary-btn" id="applyEditBtn">Preview & Download Optimized Original</button>
+              <button class="ghost-btn" id="exportCleanDocxBtn">Clean ATS Template (.docx)</button>
+              <button class="ghost-btn" id="exportCleanPdfBtn">Clean ATS Template (.pdf)</button>
+              <button class="ghost-btn" id="downloadReportBtn">ATS Report (.docx)</button>
+              <button class="ghost-btn" id="saveVariantBtn">Save to R2 Vault</button>
+              <button class="ghost-btn" id="trackAppBtn">Log in Tracker</button>
+            </div>
+            <div id="editResultBox"></div>
+          </section>
+
+          <section class="panel">
+            <h3>Tailored Cover Letter & Recruiter Cold DM</h3>
+            <p class="muted">On-demand AI generation (uses 1 credit or your free BYOK key; cached per resume + JD).</p>
+            <div class="row-gap" style="margin-bottom:12px;">
+              <button class="primary-btn" id="genCoverLetterBtn">Generate Cover Letter & DM</button>
+              <button class="ghost-btn hidden" id="downloadCoverDocxBtn">Download Cover Letter (.docx)</button>
+            </div>
+            <div id="coverLetterOutput"></div>
+          </section>
+        </div>
+
+        <section class="panel" style="margin-top:20px;">
+          <h3>Professional Summary Tailor</h3>
+          <p class="muted">Tailor your Summary to mirror the target role using only verified skills from your resume.</p>
+          <div id="existingSummaryBox" class="code-box" style="margin-bottom:10px;"></div>
+          <div class="row-gap" style="margin-bottom:12px;">
+            <button class="primary-btn" id="tailorSummaryBtn">Tailor Summary for JD</button>
+            <button class="ghost-btn hidden" id="clearSummaryEditBtn">Revert Summary</button>
+          </div>
+          <div id="summaryOutput"></div>
+        </section>
+
+        <section class="panel" style="margin-top:20px;">
+          <h3>Truthful Experience Bullet Rewriter</h3>
+          <p class="muted">Pick a target JD skill, rewrite any bullet, and click <strong>Apply to Resume</strong> to bake it directly into your downloaded DOCX/PDF.</p>
+          <div class="row-gap" style="margin-bottom:12px;">
+            <select id="targetSkillSelect" style="max-width:260px;"></select>
+          </div>
+          <div id="bulletsList"></div>
+        </section>
+      </section>
+    </main>
+
+    <!-- VIEW: PRICING -->
+    <main id="view-pricing" class="hidden">
+      <section class="panel">
+        <div class="row-gap" style="justify-content:space-between;margin-bottom:16px;">
+          <div>
+            <h2 style="margin-bottom:4px;">Simple Plans: Free 3-Scan Trial, Weekly Sprint & Monthly Pro</h2>
+            <p class="muted" style="margin:0;">Maximum 3 free scans per user. Subscribe for more ATS scans + AI Full-Resume Tailoring & Cover Letters.</p>
+          </div>
+          <div class="row-gap">
+            <button type="button" class="tab-btn active" id="curUsdBtn">🌍 International ($ USD)</button>
+            <button type="button" class="tab-btn" id="curInrBtn">🇮🇳 India (₹ INR)</button>
+          </div>
+        </div>
+        <div id="pricingStatusBanner"></div>
+        <div id="pricingCardsGrid" class="grid-3"></div>
+      </section>
+    </main>
+
+    <!-- VIEW: VAULT -->
+    <main id="view-vault" class="hidden">
+      <section class="panel">
+        <h2>Resume Variants Vault (Cloudflare R2 + D1)</h2>
+        <p class="muted">Store your Master Resume and tailored versions per role family, or load any saved version straight back into the Analyzer.</p>
+        <div id="vaultList" style="margin-top:14px;">Sign in to view or save resumes.</div>
+      </section>
+    </main>
+
+    <!-- VIEW: TRACKER -->
+    <main id="view-tracker" class="hidden">
+      <section class="panel">
+        <h2>Job Application Tracker (Cloudflare D1)</h2>
+        <p class="muted">Track which tailored resume and ATS score you used for every application.</p>
+        <div id="trackerList" style="margin-top:14px;">Sign in to view your tracked applications.</div>
+      </section>
+    </main>
+
+    <footer class="legal-footer">
+      <div>© 2026 whzy-scanner • Career & ATS Tailoring Software • Support: <a href="mailto:support@whzyscanner.com">support@whzyscanner.com</a></div>
+      <div class="row-gap">
+        <button type="button" class="link-btn" data-legal="terms">Terms of Service</button>
+        <button type="button" class="link-btn" data-legal="privacy">Privacy Policy</button>
+        <button type="button" class="link-btn" data-legal="refund">Refund Policy</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- PRICING MODAL (triggered at 402 limit or Upgrade click) -->
+  <dialog class="modal" id="pricingModal" style="max-width:860px;">
+    <div class="row-gap" style="justify-content:space-between;margin-bottom:10px;">
+      <h3 style="margin:0;">Upgrade Your Plan</h3>
+      <div class="row-gap">
+        <button type="button" class="tab-btn active" id="modalUsdBtn">🌍 $ USD</button>
+        <button type="button" class="tab-btn" id="modalInrBtn">🇮🇳 ₹ INR</button>
+        <button type="button" class="ghost-btn" id="closePricingModalBtn">Close</button>
+      </div>
+    </div>
+    <p id="pricingModalReason" class="muted" style="margin-top:0;"></p>
+    <div id="pricingModalStatus"></div>
+    <div id="pricingModalGrid" class="grid-3"></div>
+  </dialog>
+
+  <!-- LEGAL MODAL (KYC Terms / Privacy / Refund) -->
+  <dialog class="modal" id="legalModal" style="max-width:560px;">
+    <h3 id="legalTitle">Policy</h3>
+    <div id="legalBody" class="muted" style="line-height:1.55;margin:12px 0;"></div>
+    <button type="button" class="ghost-btn" id="closeLegalBtn">Close</button>
+  </dialog>
+
+  <!-- TEST AI MODAL -->
+  <dialog class="modal" id="testAiModal" style="max-width:560px;">
+    <h3>AI Provider Live Diagnostics</h3>
+    <p class="muted">Tests Groq, Gemini, Cloudflare Workers AI, and your BYOK key (if set) right now.</p>
+    <div id="testAiResults" style="margin:14px 0;">Click "Run Live Test" to ping configured providers.</div>
+    <div class="row-gap">
+      <button class="primary-btn" id="runTestAiBtn">Run Live Test</button>
+      <button class="ghost-btn" id="closeTestAiBtn">Close</button>
+    </div>
+  </dialog>
+
+  <!-- AUTH MODAL -->
+  <dialog class="modal" id="authModal">
+    <h3 id="authModalTitle">Sign In to whzy-scanner</h3>
+    <div class="row-gap" style="margin:10px 0;">
+      <button type="button" class="tab-btn active" id="modeLoginBtn">Sign In</button>
+      <button type="button" class="tab-btn" id="modeRegisterBtn">Create Free Account</button>
+    </div>
+    <p id="authSubtitle" class="muted" style="margin:0 0 10px;">Sign in to access AI Tailoring, R2 Vault & Application Tracker.</p>
+    <div style="display:grid;gap:10px;margin:12px 0;">
+      <input type="text" id="authName" class="hidden" placeholder="Full Name" />
+      <input type="email" id="authEmail" placeholder="Email address" />
+      <input type="password" id="authPassword" placeholder="Password (min 8 chars)" />
+    </div>
+    <div id="authError" class="muted" style="color:var(--coral);margin-bottom:10px;"></div>
+    <div class="row-gap">
+      <button type="button" class="primary-btn" id="authSubmitBtn">Sign In</button>
+      <button type="button" class="ghost-btn" id="closeAuthBtn">Close</button>
+    </div>
+  </dialog>
+
+  <!-- ACCOUNT MODAL -->
+  <dialog class="modal" id="accountModal">
+    <h3>Your Account & Plan</h3>
+    <div id="accountDetails" class="code-box" style="margin:12px 0;"></div>
+    <div class="row-gap">
+      <button type="button" class="primary-btn" id="accountUpgradeBtn">Upgrade Plan</button>
+      <button type="button" class="ghost-btn" id="logoutBtn">Sign Out</button>
+      <button type="button" class="ghost-btn" id="closeAccountBtn">Close</button>
+    </div>
+  </dialog>
+
+  <!-- BYOK MODAL -->
+  <dialog class="modal" id="byokModal">
+    <h3>Bring Your Own Key (BYOK)</h3>
+    <p class="muted">Stored only in your browser localStorage. When set, AI actions use your key directly and consume 0 server credits.</p>
+    <div style="display:grid;gap:10px;margin:14px 0;">
+      <select id="byokProvider">
+        <option value="gemini">Google Gemini (gemini-3.5-flash-lite)</option>
+        <option value="groq">Groq (openai/gpt-oss-120b)</option>
+      </select>
+      <input type="password" id="byokKeyInput" placeholder="Paste API key (optional)" />
+    </div>
+    <div class="row-gap">
+      <button class="primary-btn" id="saveByokBtn">Save Key</button>
+      <button class="ghost-btn" id="clearByokBtn">Clear Key</button>
+      <button class="ghost-btn" id="closeByokBtn">Close</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,1119 @@
+import { Hono } from "hono";
+import type { AuthUser, BYOKConfig, Env } from "./env";
+import { auditExperienceYears, auditParseability } from "./lib/auditor";
+import {
+  computeSemanticScoreWithWorkersAI,
+  generateCoverLetterAndOutreach,
+  tailorExperienceBullet,
+  tailorFullResume,
+  tailorProfessionalSummary,
+  testAiProviders,
+} from "./lib/ai_router";
+import {
+  checkRateLimit,
+  hashPassword,
+  randomTokenHex,
+  sha256Hex,
+  verifyPassword,
+  verifyTurnstile,
+} from "./lib/crypto";
+import { fetchJobDescriptionFromUrl } from "./lib/jd_scraper";
+import {
+  calculateEnhancedAtsScore,
+  detectRole,
+  generateDeterministicTips,
+} from "./lib/matcher";
+import { PAID_PLAN_LIST, PLANS, type PlanId } from "./lib/plans";
+import { parseJobDescription, parseResumeText } from "./lib/parser";
+import { classifySkills } from "./lib/skills";
+import type { AnalyzeResponse, ParsedJD, RoleDetectionResult } from "./lib/types";
+
+const app = new Hono<{ Bindings: Env }>();
+
+function getClientIp(req: Request): string {
+  return req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for") || "local";
+}
+
+function detectCurrencyHint(req: Request): "INR" | "USD" {
+  const cfCountry = (req as Request & { cf?: { country?: string } }).cf?.country;
+  if (cfCountry === "IN") return "INR";
+  const acceptLang = req.headers.get("accept-language") || "";
+  if (/\bIN\b/i.test(acceptLang)) return "INR";
+  return "USD";
+}
+
+function defaultFreeScans(env: Env): number {
+  return Number.parseInt(env.DEFAULT_FREE_SCANS || "3", 10) || 3;
+}
+
+function defaultFreeCredits(env: Env): number {
+  return Number.parseInt(env.DEFAULT_FREE_CREDITS || "2", 10) || 2;
+}
+
+function getBYOK(req: Request): BYOKConfig | null {
+  const provider = req.headers.get("x-byok-provider");
+  const apiKey = req.headers.get("x-byok-key")?.trim();
+  if (!apiKey || (provider !== "groq" && provider !== "gemini")) return null;
+  return { provider, apiKey };
+}
+
+function parseSessionToken(req: Request): string | null {
+  const auth = req.headers.get("authorization");
+  if (auth?.startsWith("Bearer ")) return auth.slice(7).trim();
+  const cookie = req.headers.get("cookie") || "";
+  const match = cookie.match(/(?:^|;\s*)whzy_session=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+async function getAuthenticatedUser(req: Request, env: Env): Promise<AuthUser | null> {
+  if (!env.DB || typeof env.DB.prepare !== "function") return null;
+  const token = parseSessionToken(req);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.plan, u.credits_remaining,
+            COALESCE(u.scans_used, 0) AS scans_used,
+            COALESCE(u.scans_limit, 3) AS scans_limit,
+            u.plan_expires_at
+     FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > datetime('now')
+     LIMIT 1`
+  )
+    .bind(tokenHash)
+    .first<AuthUser>();
+
+  if (!row) return null;
+
+  // Automatically expire timed Weekly / Monthly plans back to Free tier
+  if (row.plan !== "free" && row.plan_expires_at && Date.parse(row.plan_expires_at) <= Date.now()) {
+    const freeScans = defaultFreeScans(env);
+    await env.DB.prepare(
+      `UPDATE users
+       SET plan = 'free', scans_limit = ?, plan_expires_at = NULL, updated_at = datetime('now')
+       WHERE id = ?`
+    )
+      .bind(freeScans, row.id)
+      .run();
+    return { ...row, plan: "free", scans_limit: freeScans, plan_expires_at: null };
+  }
+
+  return row;
+}
+
+async function consumeCredit(userId: string, reason: string, env: Env): Promise<number | null> {
+  const updated = await env.DB.prepare(
+    `UPDATE users
+     SET credits_remaining = credits_remaining - 1, updated_at = datetime('now')
+     WHERE id = ? AND credits_remaining > 0
+     RETURNING credits_remaining`
+  )
+    .bind(userId)
+    .first<{ credits_remaining: number }>();
+
+  if (!updated) return null;
+  await env.DB.prepare(
+    `INSERT INTO credit_ledger (id, user_id, delta, reason) VALUES (?, ?, -1, ?)`
+  )
+    .bind(crypto.randomUUID(), userId, reason)
+    .run();
+  return updated.credits_remaining;
+}
+
+async function checkAndConsumeScan(params: {
+  user: AuthUser;
+  resumeHash: string;
+  jdHash: string;
+  env: Env;
+}): Promise<{
+  allowed: boolean;
+  error?: string;
+  quota: NonNullable<AnalyzeResponse["quota"]>;
+}> {
+  const { user, resumeHash, jdHash, env } = params;
+  const seenKey = `scan_seen:u:${user.id}:${resumeHash}:${jdHash}`;
+  const alreadySeen = env.LIMITS ? Boolean(await env.LIMITS.get(seenKey)) : false;
+
+  if (env.DB && typeof env.DB.prepare === "function") {
+    let used = user.scans_used;
+    const limit = user.scans_limit;
+    if (!alreadySeen) {
+      if (used >= limit) {
+        return {
+          allowed: false,
+          error: `You've used all ${limit} ATS scans on ${user.email} (${user.plan} plan). Subscribe to Weekly ($5 / ₹399) or Monthly ($10 / ₹599) for more scans.`,
+          quota: {
+            plan: user.plan,
+            scans_used: used,
+            scans_limit: limit,
+            scans_remaining: 0,
+            credits_remaining: user.credits_remaining,
+            plan_expires_at: user.plan_expires_at ?? null,
+          },
+        };
+      }
+      const inc = await env.DB.prepare(
+        `UPDATE users SET scans_used = scans_used + 1, updated_at = datetime('now')
+         WHERE id = ? AND scans_used < scans_limit
+         RETURNING scans_used`
+      )
+        .bind(user.id)
+        .first<{ scans_used: number }>();
+      if (!inc) {
+        return {
+          allowed: false,
+          error: `You've used all ${limit} ATS scans on ${user.email}. Upgrade to unlock more scans.`,
+          quota: {
+            plan: user.plan,
+            scans_used: used,
+            scans_limit: limit,
+            scans_remaining: 0,
+            credits_remaining: user.credits_remaining,
+            plan_expires_at: user.plan_expires_at ?? null,
+          },
+        };
+      }
+      used = inc.scans_used;
+      if (env.LIMITS) {
+        await env.LIMITS.put(seenKey, "1", { expirationTtl: 60 * 60 * 24 * 30 });
+      }
+    }
+    return {
+      allowed: true,
+      quota: {
+        plan: user.plan,
+        scans_used: used,
+        scans_limit: limit,
+        scans_remaining: Math.max(0, limit - used),
+        credits_remaining: user.credits_remaining,
+        plan_expires_at: user.plan_expires_at ?? null,
+      },
+    };
+  }
+
+  return {
+    allowed: true,
+    quota: {
+      plan: user.plan,
+      scans_used: user.scans_used,
+      scans_limit: user.scans_limit,
+      scans_remaining: Math.max(0, user.scans_limit - user.scans_used),
+      credits_remaining: user.credits_remaining,
+      plan_expires_at: user.plan_expires_at ?? null,
+    },
+  };
+}
+
+async function authorizeAiRequest(
+  req: Request,
+  env: Env
+): Promise<
+  | { ok: true; user: AuthUser | null; byok: BYOKConfig | null }
+  | { ok: false; status: 401 | 402; error: string; upgradeRequired?: boolean }
+> {
+  const byok = getBYOK(req);
+  const user = await getAuthenticatedUser(req, env);
+  if (!byok && !user) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Please Sign In first (free trial includes starter credits) or enter your own API key in BYOK Settings.",
+    };
+  }
+  if (!byok && user && user.credits_remaining <= 0) {
+    return {
+      ok: false,
+      status: 402,
+      error: "Out of AI Tailor credits. Subscribe to Basic Weekly ($5 / ₹399) or Premium Monthly ($10 / ₹599), or add a BYOK key.",
+      upgradeRequired: true,
+    };
+  }
+  return { ok: true, user, byok };
+}
+
+app.get("/api/health", (c) => {
+  return c.json({
+    ok: true,
+    app: c.env.APP_NAME || "whzy-scanner",
+    runtime: "cloudflare-workers",
+    features: {
+      turnstile: c.env.TURNSTILE_ENABLED === "true",
+      workersAI: Boolean(c.env.AI),
+      d1: Boolean(c.env.DB),
+      r2: Boolean(c.env.RESUMES_BUCKET),
+      vaultD1Fallback: !c.env.RESUMES_BUCKET,
+    },
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Auth (D1-backed accounts, zero payment coupling yet)
+// ---------------------------------------------------------------------------
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "mailinator.com",
+  "tempmail.com",
+  "temp-mail.org",
+  "guerrillamail.com",
+  "10minutemail.com",
+  "yopmail.com",
+  "trashmail.com",
+  "throwawaymail.com",
+  "sharklasers.com",
+  "getnada.com",
+  "dispostable.com",
+]);
+
+app.post("/api/auth/register", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    password?: string;
+    name?: string;
+    turnstileToken?: string;
+  };
+  const email = (body.email || "").trim().toLowerCase();
+  const password = body.password || "";
+  const name = (body.name || "").trim().slice(0, 80);
+
+  if (!EMAIL_RE.test(email) || password.length < 8) {
+    return c.json({ error: "Valid email and password (min 8 chars) required." }, 400);
+  }
+  const emailDomain = email.split("@")[1] || "";
+  if (DISPOSABLE_EMAIL_DOMAINS.has(emailDomain)) {
+    return c.json({ error: "Disposable/temporary email addresses are not allowed. Use a real email address." }, 400);
+  }
+  const okTurnstile = await verifyTurnstile(body.turnstileToken, getClientIp(c.req.raw), c.env);
+  if (!okTurnstile) return c.json({ error: "Turnstile verification failed." }, 403);
+
+  const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?")
+    .bind(email)
+    .first();
+  if (existing) return c.json({ error: "Email is already registered." }, 409);
+
+  const userId = crypto.randomUUID();
+  const passwordHash = await hashPassword(password);
+  const initialCredits = defaultFreeCredits(c.env);
+  const initialScansLimit = defaultFreeScans(c.env);
+
+  await c.env.DB.prepare(
+    `INSERT INTO users (id, email, name, password_hash, plan, credits_remaining, scans_used, scans_limit)
+     VALUES (?, ?, ?, ?, 'free', ?, 0, ?)`
+  )
+    .bind(userId, email, name, passwordHash, initialCredits, initialScansLimit)
+    .run();
+
+  await c.env.DB.prepare(
+    `INSERT INTO credit_ledger (id, user_id, delta, reason) VALUES (?, ?, ?, 'welcome_credits')`
+  )
+    .bind(crypto.randomUUID(), userId, initialCredits)
+    .run();
+
+  const rawToken = randomTokenHex(24);
+  const tokenHash = await sha256Hex(rawToken);
+  await c.env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at)
+     VALUES (?, ?, ?, datetime('now', '+14 days'))`
+  )
+    .bind(crypto.randomUUID(), userId, tokenHash)
+    .run();
+
+  const isHttps = c.req.url.startsWith("https://");
+  const cookieFlags = `Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600${isHttps ? "; Secure" : ""}`;
+  return c.json(
+    {
+      token: rawToken,
+      user: {
+        id: userId,
+        email,
+        name,
+        plan: "free",
+        credits_remaining: initialCredits,
+        scans_used: 0,
+        scans_limit: initialScansLimit,
+        plan_expires_at: null,
+      },
+    },
+    201,
+    {
+      "Set-Cookie": `whzy_session=${encodeURIComponent(rawToken)}; ${cookieFlags}`,
+    }
+  );
+});
+
+app.post("/api/auth/login", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    password?: string;
+  };
+  const email = (body.email || "").trim().toLowerCase();
+  const password = body.password || "";
+  if (!email || !password) {
+    return c.json({ error: "Email and password required." }, 400);
+  }
+
+  const user = await c.env.DB.prepare(
+    `SELECT id, email, name, password_hash, plan, credits_remaining,
+            COALESCE(scans_used, 0) AS scans_used,
+            COALESCE(scans_limit, 3) AS scans_limit,
+            plan_expires_at
+     FROM users WHERE email = ?`
+  )
+    .bind(email)
+    .first<AuthUser & { password_hash: string }>();
+
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
+    return c.json({ error: "Invalid credentials." }, 401);
+  }
+
+  const rawToken = randomTokenHex(24);
+  const tokenHash = await sha256Hex(rawToken);
+  await c.env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, token_hash, expires_at)
+     VALUES (?, ?, ?, datetime('now', '+14 days'))`
+  )
+    .bind(crypto.randomUUID(), user.id, tokenHash)
+    .run();
+
+  const isHttps = c.req.url.startsWith("https://");
+  const cookieFlags = `Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600${isHttps ? "; Secure" : ""}`;
+  return c.json(
+    {
+      token: rawToken,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        plan: user.plan,
+        credits_remaining: user.credits_remaining,
+        scans_used: user.scans_used,
+        scans_limit: user.scans_limit,
+        plan_expires_at: user.plan_expires_at ?? null,
+      },
+    },
+    200,
+    {
+      "Set-Cookie": `whzy_session=${encodeURIComponent(rawToken)}; ${cookieFlags}`,
+    }
+  );
+});
+
+app.post("/api/auth/logout", async (c) => {
+  const token = parseSessionToken(c.req.raw);
+  if (token && c.env.DB) {
+    const tokenHash = await sha256Hex(token);
+    await c.env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
+  }
+  return c.json(
+    { ok: true },
+    200,
+    { "Set-Cookie": "whzy_session=; Path=/; HttpOnly; Max-Age=0" }
+  );
+});
+
+app.get("/api/auth/me", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  const maxFree = defaultFreeScans(c.env);
+  const quota = user
+    ? {
+        plan: user.plan,
+        scans_used: user.scans_used,
+        scans_limit: user.scans_limit,
+        scans_remaining: Math.max(0, user.scans_limit - user.scans_used),
+        credits_remaining: user.credits_remaining,
+        plan_expires_at: user.plan_expires_at ?? null,
+      }
+    : {
+        plan: "free",
+        scans_used: 0,
+        scans_limit: maxFree,
+        scans_remaining: maxFree,
+        credits_remaining: null,
+        plan_expires_at: null,
+      };
+  return c.json({ user, quota, currency_hint: detectCurrencyHint(c.req.raw) });
+});
+
+// ---------------------------------------------------------------------------
+// Pricing & Plan Management (International USD + India INR)
+// ---------------------------------------------------------------------------
+app.get("/api/billing/plans", (c) => {
+  return c.json({
+    free: PLANS.free,
+    plans: PAID_PLAN_LIST,
+    currency_hint: detectCurrencyHint(c.req.raw),
+    demo_billing: c.env.ALLOW_DEMO_BILLING === "true",
+  });
+});
+
+app.post("/api/billing/demo-subscribe", async (c) => {
+  if (c.env.ALLOW_DEMO_BILLING !== "true") {
+    return c.json({ error: "Demo billing disabled in production; use payment checkout." }, 403);
+  }
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) {
+    return c.json({ error: "Please sign in first before activating a plan." }, 401);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { planId?: PlanId; currency?: "USD" | "INR" };
+  const planId = body.planId;
+  if (!planId || !(planId in PLANS) || planId === "free") {
+    return c.json({ error: "Valid paid planId required (scans_monthly, basic_weekly, premium_monthly)." }, 400);
+  }
+  const plan = PLANS[planId];
+  const currency = body.currency === "INR" ? "INR" : "USD";
+  const amountMinor = (currency === "INR" ? plan.priceInr : plan.priceUsd) * 100;
+  const days = plan.durationDays ?? 30;
+  const expiresExpr = `datetime('now', '+${days} days')`;
+
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET plan = ?, scans_used = 0, scans_limit = ?,
+         credits_remaining = credits_remaining + ?,
+         plan_expires_at = ${expiresExpr},
+         updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(plan.id, plan.scansLimit, plan.aiCredits, user.id)
+    .run();
+
+  await c.env.DB.prepare(
+    `INSERT INTO payments (id, user_id, customer_email, provider, provider_payment_id, plan_id, amount_minor, currency, status)
+     VALUES (?, ?, ?, 'sandbox_demo', ?, ?, ?, ?, 'paid')`
+  )
+    .bind(crypto.randomUUID(), user.id, user.email, `demo_${crypto.randomUUID()}`, plan.id, amountMinor, currency)
+    .run();
+
+  await c.env.DB.prepare(
+    `INSERT INTO credit_ledger (id, user_id, delta, reason) VALUES (?, ?, ?, ?)`
+  )
+    .bind(crypto.randomUUID(), user.id, plan.aiCredits, `plan_${plan.id}`)
+    .run();
+
+  const updatedUser = await getAuthenticatedUser(c.req.raw, c.env);
+  return c.json({ ok: true, user: updatedUser, plan });
+});
+
+// ---------------------------------------------------------------------------
+// One-Click JD URL Fetcher (Zero LLM calls, KV cached)
+// ---------------------------------------------------------------------------
+app.post("/api/jd/fetch-url", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = await checkRateLimit(c.env.LIMITS, `jdurl:${ip}`, 15, 60);
+  if (!rl.allowed) return c.json({ error: "Rate limit exceeded. Wait a minute." }, 429);
+
+  const body = (await c.req.json().catch(() => ({}))) as { url?: string };
+  if (!body.url) return c.json({ error: "URL is required." }, 400);
+
+  try {
+    const res = await fetchJobDescriptionFromUrl(body.url, c.env.JD_CACHE);
+    return c.json(res);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : "Failed to fetch URL." }, 400);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Core Free Analysis (Zero External LLM Key Drain + Optional Workers AI Embeddings)
+// ---------------------------------------------------------------------------
+app.post("/api/analyze", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = await checkRateLimit(c.env.LIMITS, `analyze:${ip}`, 40, 60);
+  if (!rl.allowed) return c.json({ error: "Too many analyze requests." }, 429);
+
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) {
+    return c.json(
+      {
+        error: "Please Sign In or Create a Free Account with your email first to scan your resume (includes 3 free scans).",
+        loginRequired: true,
+      },
+      401
+    );
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    resumeText?: string;
+    jobDescription?: string;
+    multiColumnSuspected?: boolean;
+    pageCount?: number;
+    useSemantic?: boolean;
+    turnstileToken?: string;
+  };
+
+  const okTurnstile = await verifyTurnstile(body.turnstileToken, ip, c.env);
+  if (!okTurnstile) return c.json({ error: "Bot check failed." }, 403);
+
+  const resumeText = (body.resumeText || "").trim();
+  const jdText = (body.jobDescription || "").trim();
+  if (resumeText.length < 40) {
+    return c.json({ error: "Resume text is empty or too short." }, 400);
+  }
+  if (jdText.length < 20) {
+    return c.json({ error: "Please paste a job description (at least 20 characters)." }, 400);
+  }
+
+  const [resumeHash, jdHash] = await Promise.all([
+    sha256Hex(resumeText),
+    sha256Hex(jdText),
+  ]);
+
+  const scanGate = await checkAndConsumeScan({
+    user,
+    resumeHash,
+    jdHash,
+    env: c.env,
+  });
+  if (!scanGate.allowed) {
+    return c.json(
+      { error: scanGate.error, upgradeRequired: true, quota: scanGate.quota },
+      402
+    );
+  }
+
+  // Cache JD parse + role detection in KV so identical JDs are never re-parsed
+  const jdCacheKey = `jd:${jdHash}`;
+  let cachedJd = false;
+  let jobKeywords: ParsedJD;
+  let roleResult: RoleDetectionResult;
+
+  const kvHit = c.env.JD_CACHE ? await c.env.JD_CACHE.get(jdCacheKey, "json") : null;
+  if (kvHit && typeof kvHit === "object") {
+    const parsedHit = kvHit as { jobKeywords: ParsedJD; roleResult: RoleDetectionResult };
+    jobKeywords = parsedHit.jobKeywords;
+    roleResult = parsedHit.roleResult;
+    cachedJd = true;
+  } else {
+    jobKeywords = parseJobDescription(jdText);
+    roleResult = detectRole(jdText);
+    if (c.env.JD_CACHE) {
+      await c.env.JD_CACHE.put(
+        jdCacheKey,
+        JSON.stringify({ jobKeywords, roleResult }),
+        { expirationTtl: 60 * 60 * 24 * 30 }
+      );
+    }
+  }
+
+  const parsedResume = parseResumeText(resumeText);
+  const allJdSkills = Array.from(
+    new Set([...jobKeywords.must_have, ...jobKeywords.nice_to_have])
+  );
+  const skillBuckets = classifySkills(
+    allJdSkills,
+    parsedResume.skills_full,
+    parsedResume.skills_in_skills_section
+  );
+
+  // Semantic embeddings run on Cloudflare Workers AI (cached in KV) only if signed in or requested
+  const semantic01 =
+    body.useSemantic !== false && user
+      ? await computeSemanticScoreWithWorkersAI(parsedResume.text, jdText, c.env)
+      : null;
+
+  const scoreData = calculateEnhancedAtsScore({
+    resumeSkills: parsedResume.skills_full,
+    mustHave: jobKeywords.must_have,
+    niceToHave: jobKeywords.nice_to_have,
+    archetypeData: roleResult.archetype_data,
+    resumeText: parsedResume.text,
+    jdText,
+    semanticScore01: semantic01,
+    skillBuckets,
+  });
+
+  const parseability = auditParseability(parsedResume, {
+    multiColumnSuspected: body.multiColumnSuspected,
+    pageCount: body.pageCount,
+  });
+
+  const experienceAudit = auditExperienceYears(
+    parsedResume.text,
+    jobKeywords.min_years_required,
+    parsedResume.sections.experience
+  );
+
+  const deterministicTips = generateDeterministicTips(
+    skillBuckets,
+    jobKeywords.job_title,
+    jobKeywords.min_years_required
+  );
+
+  const response: AnalyzeResponse = {
+    jd_hash: jdHash,
+    resume_hash: resumeHash,
+    cached_jd: cachedJd,
+    resume_summary: {
+      skills_heading_found: parsedResume.skills_heading_found,
+      skills_heading_label: parsedResume.skills_heading_label,
+      skills_section_warning: parsedResume.skills_section_warning,
+      quality: parsedResume.quality,
+      summary_text: parsedResume.sections.summary,
+      bullets: parsedResume.bullets,
+      skills_full: parsedResume.skills_full,
+      skills_in_skills_section: parsedResume.skills_in_skills_section,
+    },
+    job_keywords: jobKeywords,
+    role_result: roleResult,
+    score_data: scoreData,
+    skill_buckets: skillBuckets,
+    parseability,
+    experience_audit: experienceAudit,
+    deterministic_tips: deterministicTips,
+    quota: scanGate.quota,
+  };
+
+  return c.json(response);
+});
+
+// ---------------------------------------------------------------------------
+// AI Provider Diagnostics (Local dev / Signed-in / BYOK, rate-limited)
+// ---------------------------------------------------------------------------
+app.post("/api/ai/test", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = await checkRateLimit(c.env.LIMITS, `testai:${ip}`, 8, 60);
+  if (!rl.allowed) return c.json({ error: "Rate limit exceeded. Wait a minute." }, 429);
+
+  const byok = getBYOK(c.req.raw);
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  const hostname = new URL(c.req.url).hostname;
+  const isLocal = hostname === "127.0.0.1" || hostname === "localhost";
+
+  if (!isLocal && !user && !byok) {
+    return c.json({ error: "Sign in or provide a BYOK key to test AI providers." }, 401);
+  }
+
+  const results = await testAiProviders(c.env, byok);
+  return c.json({
+    ok: results.some((r) => r.ok),
+    results,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Explicit On-Demand AI Actions (Protected by Auth + Credits OR BYOK + KV Cache)
+// ---------------------------------------------------------------------------
+app.post("/api/ai/tailor-full-resume", async (c) => {
+  const gate = await authorizeAiRequest(c.req.raw, c.env);
+  if (!gate.ok) {
+    return c.json({ error: gate.error, upgradeRequired: gate.upgradeRequired }, gate.status);
+  }
+  const { user, byok } = gate;
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    existingSummary?: string;
+    bullets?: string[];
+    jobTitle?: string;
+    matchedSkills?: string[];
+    optimizableSkills?: string[];
+    mustHaveSkills?: string[];
+    estimatedYears?: number | null;
+    jdContext?: string;
+  };
+
+  const result = await tailorFullResume({
+    existingSummary: (body.existingSummary || "").trim(),
+    bullets: body.bullets || [],
+    jobTitle: (body.jobTitle || "Technical Role").trim(),
+    matchedSkills: body.matchedSkills || [],
+    optimizableSkills: body.optimizableSkills || [],
+    mustHaveSkills: body.mustHaveSkills || [],
+    estimatedYears: body.estimatedYears ?? null,
+    jdContext: (body.jdContext || "").trim(),
+    env: c.env,
+    byok,
+  });
+
+  let creditsRemaining = user?.credits_remaining ?? null;
+  if (!byok && user && !result.cached && result.provider !== "local-fallback") {
+    const remaining = await consumeCredit(user.id, "tailor_full_resume", c.env);
+    if (remaining === null) {
+      return c.json(
+        { error: "Out of AI credits. Use BYOK mode in Settings to continue with your own key." },
+        402
+      );
+    }
+    creditsRemaining = remaining;
+  }
+
+  return c.json({ ...result, credits_remaining: creditsRemaining });
+});
+
+app.post("/api/ai/tailor-bullet", async (c) => {
+  const gate = await authorizeAiRequest(c.req.raw, c.env);
+  if (!gate.ok) {
+    return c.json({ error: gate.error, upgradeRequired: gate.upgradeRequired }, gate.status);
+  }
+  const { user, byok } = gate;
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    bullet?: string;
+    targetSkill?: string;
+    jobTitle?: string;
+    jdContext?: string;
+  };
+  if (!body.bullet || !body.targetSkill) {
+    return c.json({ error: "bullet and targetSkill are required." }, 400);
+  }
+
+  let creditsRemaining = user?.credits_remaining ?? null;
+  const result = await tailorExperienceBullet({
+    bullet: body.bullet.trim(),
+    targetSkill: body.targetSkill.trim(),
+    jobTitle: (body.jobTitle || "Technical Role").trim(),
+    jdContext: (body.jdContext || "").trim(),
+    env: c.env,
+    byok,
+  });
+
+  // Only deduct a credit on uncached server-key / Workers-AI generations
+  if (!byok && user && !result.cached && result.provider !== "local-fallback") {
+    const remaining = await consumeCredit(user.id, "tailor_bullet", c.env);
+    if (remaining === null) {
+      return c.json(
+        { error: "Out of AI credits. Use BYOK mode in Settings to continue with your own key." },
+        402
+      );
+    }
+    creditsRemaining = remaining;
+  }
+
+  return c.json({ ...result, credits_remaining: creditsRemaining });
+});
+
+app.post("/api/ai/tailor-summary", async (c) => {
+  const gate = await authorizeAiRequest(c.req.raw, c.env);
+  if (!gate.ok) {
+    return c.json({ error: gate.error, upgradeRequired: gate.upgradeRequired }, gate.status);
+  }
+  const { user, byok } = gate;
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    existingSummary?: string;
+    jobTitle?: string;
+    matchedSkills?: string[];
+    optimizableSkills?: string[];
+    estimatedYears?: number | null;
+    jdContext?: string;
+  };
+
+  const result = await tailorProfessionalSummary({
+    existingSummary: (body.existingSummary || "").trim(),
+    jobTitle: (body.jobTitle || "Technical Role").trim(),
+    matchedSkills: body.matchedSkills || [],
+    optimizableSkills: body.optimizableSkills || [],
+    estimatedYears: body.estimatedYears ?? null,
+    jdContext: (body.jdContext || "").trim(),
+    env: c.env,
+    byok,
+  });
+
+  let creditsRemaining = user?.credits_remaining ?? null;
+  if (!byok && user && !result.cached && result.provider !== "local-fallback") {
+    const remaining = await consumeCredit(user.id, "tailor_summary", c.env);
+    if (remaining === null) {
+      return c.json(
+        { error: "Out of AI credits. Use BYOK mode in Settings to continue with your own key." },
+        402
+      );
+    }
+    creditsRemaining = remaining;
+  }
+
+  return c.json({ ...result, credits_remaining: creditsRemaining });
+});
+
+app.post("/api/ai/cover-letter", async (c) => {
+  const gate = await authorizeAiRequest(c.req.raw, c.env);
+  if (!gate.ok) {
+    return c.json({ error: gate.error, upgradeRequired: gate.upgradeRequired }, gate.status);
+  }
+  const { user, byok } = gate;
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    candidateName?: string;
+    resumeExcerpt?: string;
+    jobTitle?: string;
+    company?: string;
+    matchedSkills?: string[];
+    atsScore?: number;
+  };
+  if (!body.resumeExcerpt) {
+    return c.json({ error: "resumeExcerpt is required." }, 400);
+  }
+
+  const result = await generateCoverLetterAndOutreach({
+    candidateName: body.candidateName || "Candidate",
+    resumeExcerpt: body.resumeExcerpt,
+    jobTitle: body.jobTitle || "Technical Role",
+    company: body.company || "Hiring Team",
+    matchedSkills: body.matchedSkills || [],
+    atsScore: body.atsScore || 0,
+    env: c.env,
+    byok,
+  });
+
+  let creditsRemaining = user?.credits_remaining ?? null;
+  if (!byok && user && !result.cached && result.provider !== "local-fallback") {
+    const remaining = await consumeCredit(user.id, "cover_letter", c.env);
+    if (remaining === null) {
+      return c.json(
+        { error: "Out of AI credits. Use BYOK mode in Settings to continue with your own key." },
+        402
+      );
+    }
+    creditsRemaining = remaining;
+  }
+
+  return c.json({ ...result, credits_remaining: creditsRemaining });
+});
+
+// ---------------------------------------------------------------------------
+// Resume Variants Vault (D1 + R2)
+// ---------------------------------------------------------------------------
+app.get("/api/vault/resumes", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const rows = await c.env.DB.prepare(
+    `SELECT id, label, role_family, file_name, mime_type, text_hash, is_master, created_at
+     FROM resumes WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`
+  )
+    .bind(user.id)
+    .all();
+
+  return c.json({ resumes: rows.results || [] });
+});
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+app.post("/api/vault/resumes", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const form = await c.req.formData();
+  const file = form.get("file");
+  const label = String(form.get("label") || "Master Resume").trim();
+  const roleFamily = String(form.get("role_family") || "generic").trim();
+  const extractedText = String(form.get("extracted_text") || "").trim();
+  const isMaster = String(form.get("is_master") || "0") === "1" ? 1 : 0;
+
+  if (!file || typeof file === "string") {
+    return c.json({ error: "Resume file is required." }, 400);
+  }
+  const uploadedFile = file as unknown as {
+    name: string;
+    size: number;
+    type: string;
+    arrayBuffer: () => Promise<ArrayBuffer>;
+  };
+  const maxBytes = c.env.RESUMES_BUCKET ? 5 * 1024 * 1024 : 750 * 1024;
+  if (uploadedFile.size > maxBytes) {
+    return c.json(
+      {
+        error: c.env.RESUMES_BUCKET
+          ? "File exceeds 5MB limit."
+          : "File exceeds 750KB D1 Vault limit (enable Cloudflare R2 for files up to 5MB).",
+      },
+      400
+    );
+  }
+
+  const id = crypto.randomUUID();
+  const ext = uploadedFile.name.split(".").pop()?.toLowerCase() || "pdf";
+  const buffer = await uploadedFile.arrayBuffer();
+  let r2Key = `d1:${id}.${ext}`;
+  let fileBase64 = "";
+
+  if (c.env.RESUMES_BUCKET) {
+    r2Key = `resumes/${user.id}/${id}.${ext}`;
+    await c.env.RESUMES_BUCKET.put(r2Key, buffer, {
+      httpMetadata: { contentType: uploadedFile.type || "application/octet-stream" },
+    });
+  } else {
+    fileBase64 = arrayBufferToBase64(buffer);
+  }
+
+  const textHash = await sha256Hex(extractedText || uploadedFile.name);
+  await c.env.DB.prepare(
+    `INSERT INTO resumes (id, user_id, label, role_family, file_name, mime_type, r2_key, file_base64, text_hash, extracted_text, is_master)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      user.id,
+      label,
+      roleFamily,
+      uploadedFile.name,
+      uploadedFile.type || "application/octet-stream",
+      r2Key,
+      fileBase64,
+      textHash,
+      extractedText.slice(0, 50_000),
+      isMaster
+    )
+    .run();
+
+  return c.json({ id, label, role_family: roleFamily, file_name: uploadedFile.name, is_master: isMaster }, 201);
+});
+
+app.get("/api/vault/resumes/:id/download", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare(
+    `SELECT file_name, mime_type, r2_key, file_base64 FROM resumes WHERE id = ? AND user_id = ?`
+  )
+    .bind(id, user.id)
+    .first<{ file_name: string; mime_type: string; r2_key: string; file_base64?: string }>();
+
+  if (!row) return c.json({ error: "Resume not found." }, 404);
+
+  const headers = {
+    "Content-Type": row.mime_type,
+    "Content-Disposition": `attachment; filename="${row.file_name.replace(/"/g, "")}"`,
+  };
+
+  if (row.r2_key.startsWith("d1:") || !c.env.RESUMES_BUCKET) {
+    if (!row.file_base64) return c.json({ error: "Stored file missing." }, 404);
+    const bytes = base64ToUint8Array(row.file_base64);
+    return new Response(bytes as unknown as BodyInit, { headers });
+  }
+
+  const obj = await c.env.RESUMES_BUCKET.get(row.r2_key);
+  if (!obj) return c.json({ error: "Stored file missing." }, 404);
+  return new Response(obj.body, { headers });
+});
+
+app.delete("/api/vault/resumes/:id", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare(
+    `SELECT r2_key FROM resumes WHERE id = ? AND user_id = ?`
+  )
+    .bind(id, user.id)
+    .first<{ r2_key: string }>();
+  if (!row) return c.json({ error: "Resume not found." }, 404);
+
+  if (c.env.RESUMES_BUCKET && !row.r2_key.startsWith("d1:")) {
+    await c.env.RESUMES_BUCKET.delete(row.r2_key);
+  }
+  await c.env.DB.prepare(`DELETE FROM resumes WHERE id = ? AND user_id = ?`).bind(id, user.id).run();
+  return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Application Tracker (D1)
+// ---------------------------------------------------------------------------
+app.get("/api/vault/applications", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const rows = await c.env.DB.prepare(
+    `SELECT id, resume_id, company, job_title, jd_url, role_archetype, score_before, score_after, status, notes, created_at, updated_at
+     FROM applications WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`
+  )
+    .bind(user.id)
+    .all();
+
+  return c.json({ applications: rows.results || [] });
+});
+
+app.post("/api/vault/applications", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    resume_id?: string | null;
+    company?: string;
+    job_title?: string;
+    jd_url?: string;
+    jd_hash?: string;
+    role_archetype?: string;
+    score_before?: number;
+    score_after?: number;
+    status?: string;
+    notes?: string;
+  };
+
+  const id = crypto.randomUUID();
+  await c.env.DB.prepare(
+    `INSERT INTO applications (id, user_id, resume_id, company, job_title, jd_url, jd_hash, role_archetype, score_before, score_after, status, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      user.id,
+      body.resume_id || null,
+      (body.company || "Company").trim(),
+      (body.job_title || "Technical Role").trim(),
+      (body.jd_url || "").trim(),
+      (body.jd_hash || "").trim(),
+      (body.role_archetype || "generic").trim(),
+      body.score_before ?? 0,
+      body.score_after ?? body.score_before ?? 0,
+      (body.status || "saved").trim(),
+      (body.notes || "").trim()
+    )
+    .run();
+
+  return c.json({ id }, 201);
+});
+
+app.patch("/api/vault/applications/:id", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    status?: string;
+    score_after?: number;
+    notes?: string;
+  };
+
+  await c.env.DB.prepare(
+    `UPDATE applications
+     SET status = COALESCE(?, status),
+         score_after = COALESCE(?, score_after),
+         notes = COALESCE(?, notes),
+         updated_at = datetime('now')
+     WHERE id = ? AND user_id = ?`
+  )
+    .bind(body.status ?? null, body.score_after ?? null, body.notes ?? null, id, user.id)
+    .run();
+
+  return c.json({ ok: true });
+});
+
+app.delete("/api/vault/applications/:id", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Authentication required." }, 401);
+
+  await c.env.DB.prepare(`DELETE FROM applications WHERE id = ? AND user_id = ?`)
+    .bind(c.req.param("id"), user.id)
+    .run();
+  return c.json({ ok: true });
+});
+
+// Serve Vite-built frontend assets for all non-API routes
+app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
+
+export default app;
