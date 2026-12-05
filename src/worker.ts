@@ -441,13 +441,19 @@ app.get("/api/auth/me", async (c) => {
 // ---------------------------------------------------------------------------
 // Pricing & Plan Management (International USD + India INR)
 // ---------------------------------------------------------------------------
+function cleanSecret(val?: string): string {
+  return (val || "").trim().replace(/^["']|["']$/g, "").trim();
+}
+
 app.get("/api/billing/plans", (c) => {
+  const keyId = cleanSecret(c.env.RAZORPAY_KEY_ID);
+  const keySecret = cleanSecret(c.env.RAZORPAY_KEY_SECRET);
   return c.json({
     free: PLANS.free,
     plans: PAID_PLAN_LIST,
     currency_hint: detectCurrencyHint(c.req.raw),
     demo_billing: c.env.ALLOW_DEMO_BILLING === "true",
-    razorpay_enabled: Boolean(c.env.RAZORPAY_KEY_ID && c.env.RAZORPAY_KEY_SECRET),
+    razorpay_enabled: Boolean(keyId && keySecret),
   });
 });
 
@@ -538,10 +544,19 @@ app.post("/api/billing/razorpay/order", async (c) => {
   if (!user) {
     return c.json({ error: "Please sign in first before purchasing a plan." }, 401);
   }
-  const keyId = (c.env.RAZORPAY_KEY_ID || "").trim();
-  const keySecret = (c.env.RAZORPAY_KEY_SECRET || "").trim();
+  const keyId = cleanSecret(c.env.RAZORPAY_KEY_ID);
+  const keySecret = cleanSecret(c.env.RAZORPAY_KEY_SECRET);
   if (!keyId || !keySecret) {
     return c.json({ error: "Razorpay keys are not configured yet." }, 503);
+  }
+  if (!keyId.startsWith("rzp_")) {
+    return c.json(
+      {
+        error:
+          "RAZORPAY_KEY_ID does not start with rzp_live_ or rzp_test_. Check if Key ID and Key Secret were swapped in Cloudflare Secrets.",
+      },
+      502
+    );
   }
 
   const body = (await c.req.json().catch(() => ({}))) as { planId?: PlanId; currency?: "USD" | "INR" };
@@ -578,10 +593,11 @@ app.post("/api/billing/razorpay/order", async (c) => {
     error?: { description?: string };
   };
   if (!rzpRes.ok || !rzpData.id) {
-    return c.json(
-      { error: rzpData.error?.description || "Failed to initialize Razorpay order." },
-      502
-    );
+    const rawMsg = rzpData.error?.description || "Failed to initialize Razorpay order.";
+    const hint = /auth/i.test(rawMsg)
+      ? ` (Key prefix: ${keyId.slice(0, 12)}... — ensure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are from the same active Razorpay key pair without extra quotes/spaces)`
+      : "";
+    return c.json({ error: `${rawMsg}${hint}` }, 502);
   }
 
   await c.env.DB.prepare(
@@ -606,7 +622,7 @@ app.post("/api/billing/razorpay/verify", async (c) => {
   if (!user) {
     return c.json({ error: "Please sign in first." }, 401);
   }
-  const keySecret = (c.env.RAZORPAY_KEY_SECRET || "").trim();
+  const keySecret = cleanSecret(c.env.RAZORPAY_KEY_SECRET);
   if (!keySecret) {
     return c.json({ error: "Razorpay secret not configured." }, 503);
   }
