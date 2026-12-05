@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import worker from "../src/worker";
 import type { Env } from "../src/env";
+import { hmacSha256Hex } from "../src/lib/crypto";
 
 function createMemoryKV(): KVNamespace {
   const store = new Map<string, string>();
@@ -36,6 +37,7 @@ interface MockUserRow {
 function createMemoryD1(): D1Database {
   const users = new Map<string, MockUserRow>();
   const sessions = new Map<string, { user_id: string; expires_at: string }>();
+  const paidPaymentIds = new Set<string>();
 
   return {
     prepare: (sql: string) => {
@@ -49,6 +51,10 @@ function createMemoryD1(): D1Database {
           if (sql.includes("FROM users WHERE email = ?")) {
             const email = String(args[0] || "").toLowerCase();
             return ([...users.values()].find((u) => u.email === email) ?? null) as T;
+          }
+          if (sql.includes("FROM payments WHERE provider_payment_id = ?")) {
+            const pid = String(args[0] || "");
+            return (paidPaymentIds.has(pid) ? { id: pid } : null) as T;
           }
           if (sql.includes("FROM sessions s") && sql.includes("JOIN users u")) {
             const tok = String(args[0] || "");
@@ -85,6 +91,9 @@ function createMemoryD1(): D1Database {
           } else if (sql.startsWith("INSERT INTO sessions")) {
             const [, user_id, token_hash] = args as [string, string, string];
             sessions.set(token_hash, { user_id, expires_at: "2099-01-01" });
+          } else if (sql.includes("INSERT INTO payments") && sql.includes("'paid'")) {
+            const [, , , , providerPaymentId] = args as [string, string, string, string, string];
+            paidPaymentIds.add(providerPaymentId);
           } else if (sql.includes("UPDATE users") && sql.includes("SET plan = ?")) {
             const [plan, scansLimit, creditsDelta, uid] = args as [string, number, number, string];
             const u = users.get(uid);
@@ -418,5 +427,78 @@ describe("Cloudflare Worker API & Zero-Drain Protections", () => {
     const refundHtml = await refundRes.text();
     expect(refundHtml).toContain("3 free ATS");
     expect(refundHtml.toLowerCase()).toContain("non-refundable");
+
+    const robotsRes = await worker.fetch(new Request("http://localhost/robots.txt"), env);
+    expect(robotsRes.status).toBe(200);
+    const sitemapRes = await worker.fetch(new Request("http://localhost/sitemap.xml"), env);
+    expect(sitemapRes.status).toBe(200);
+    expect(await sitemapRes.text()).toContain("/refund");
+  });
+
+  it("creates Razorpay orders, verifies HMAC signature, and binds plan strictly to customer email", async () => {
+    const env = makeEnv();
+    env.ALLOW_DEMO_BILLING = "false";
+    env.RAZORPAY_KEY_ID = "rzp_test_demo123";
+    env.RAZORPAY_KEY_SECRET = "secret_demo_456";
+    const authHeader = await registerUser(env, "buyer@example.com");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: "order_test_999", amount: 59900, currency: "INR" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const orderRes = await worker.fetch(
+      new Request("http://localhost/api/billing/razorpay/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: authHeader },
+        body: JSON.stringify({ planId: "premium_monthly", currency: "INR" }),
+      }),
+      env
+    );
+    fetchSpy.mockRestore();
+    expect(orderRes.status).toBe(200);
+    const orderJson = (await orderRes.json()) as { order_id: string; key_id: string; amount: number };
+    expect(orderJson.order_id).toBe("order_test_999");
+    expect(orderJson.key_id).toBe("rzp_test_demo123");
+    expect(orderJson.amount).toBe(59900);
+
+    const badVerify = await worker.fetch(
+      new Request("http://localhost/api/billing/razorpay/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: authHeader },
+        body: JSON.stringify({
+          razorpay_order_id: "order_test_999",
+          razorpay_payment_id: "pay_test_111",
+          razorpay_signature: "0".repeat(64),
+          planId: "premium_monthly",
+          currency: "INR",
+        }),
+      }),
+      env
+    );
+    expect(badVerify.status).toBe(400);
+
+    const validSig = await hmacSha256Hex("secret_demo_456", "order_test_999|pay_test_111");
+    const okVerify = await worker.fetch(
+      new Request("http://localhost/api/billing/razorpay/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: authHeader },
+        body: JSON.stringify({
+          razorpay_order_id: "order_test_999",
+          razorpay_payment_id: "pay_test_111",
+          razorpay_signature: validSig,
+          planId: "premium_monthly",
+          currency: "INR",
+        }),
+      }),
+      env
+    );
+    expect(okVerify.status).toBe(200);
+    const verifyJson = (await okVerify.json()) as { user: { plan: string; scans_limit: number; email: string } };
+    expect(verifyJson.user.plan).toBe("premium_monthly");
+    expect(verifyJson.user.scans_limit).toBe(999999);
+    expect(verifyJson.user.email).toBe("buyer@example.com");
   });
 });

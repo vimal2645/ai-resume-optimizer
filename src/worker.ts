@@ -12,8 +12,10 @@ import {
 import {
   checkRateLimit,
   hashPassword,
+  hmacSha256Hex,
   randomTokenHex,
   sha256Hex,
+  timingSafeEqualHex,
   verifyPassword,
   verifyTurnstile,
 } from "./lib/crypto";
@@ -442,8 +444,59 @@ app.get("/api/billing/plans", (c) => {
     plans: PAID_PLAN_LIST,
     currency_hint: detectCurrencyHint(c.req.raw),
     demo_billing: c.env.ALLOW_DEMO_BILLING === "true",
+    razorpay_enabled: Boolean(c.env.RAZORPAY_KEY_ID && c.env.RAZORPAY_KEY_SECRET),
   });
 });
+
+async function grantPlanEntitlement(params: {
+  env: Env;
+  userId: string;
+  customerEmail: string;
+  planId: PlanId;
+  provider: string;
+  providerPaymentId: string;
+  currency: "USD" | "INR";
+  amountMinor: number;
+}): Promise<boolean> {
+  const { env, userId, customerEmail, planId, provider, providerPaymentId, currency, amountMinor } =
+    params;
+  const plan = PLANS[planId];
+  const existing = await env.DB.prepare(
+    `SELECT id FROM payments WHERE provider_payment_id = ? AND status = 'paid'`
+  )
+    .bind(providerPaymentId)
+    .first<{ id: string }>();
+  if (existing) return false;
+
+  const days = plan.durationDays ?? 30;
+  const expiresExpr = `datetime('now', '+${days} days')`;
+
+  await env.DB.prepare(
+    `UPDATE users
+     SET plan = ?, scans_used = 0, scans_limit = ?,
+         credits_remaining = credits_remaining + ?,
+         plan_expires_at = ${expiresExpr},
+         updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(plan.id, plan.scansLimit, plan.aiCredits, userId)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT INTO payments (id, user_id, customer_email, provider, provider_payment_id, plan_id, amount_minor, currency, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paid')`
+  )
+    .bind(crypto.randomUUID(), userId, customerEmail, provider, providerPaymentId, plan.id, amountMinor, currency)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT INTO credit_ledger (id, user_id, delta, reason) VALUES (?, ?, ?, ?)`
+  )
+    .bind(crypto.randomUUID(), userId, plan.aiCredits, `plan_${plan.id}`)
+    .run();
+
+  return true;
+}
 
 app.post("/api/billing/demo-subscribe", async (c) => {
   if (c.env.ALLOW_DEMO_BILLING !== "true") {
@@ -461,35 +514,196 @@ app.post("/api/billing/demo-subscribe", async (c) => {
   const plan = PLANS[planId];
   const currency = body.currency === "INR" ? "INR" : "USD";
   const amountMinor = (currency === "INR" ? plan.priceInr : plan.priceUsd) * 100;
-  const days = plan.durationDays ?? 30;
-  const expiresExpr = `datetime('now', '+${days} days')`;
 
-  await c.env.DB.prepare(
-    `UPDATE users
-     SET plan = ?, scans_used = 0, scans_limit = ?,
-         credits_remaining = credits_remaining + ?,
-         plan_expires_at = ${expiresExpr},
-         updated_at = datetime('now')
-     WHERE id = ?`
-  )
-    .bind(plan.id, plan.scansLimit, plan.aiCredits, user.id)
-    .run();
-
-  await c.env.DB.prepare(
-    `INSERT INTO payments (id, user_id, customer_email, provider, provider_payment_id, plan_id, amount_minor, currency, status)
-     VALUES (?, ?, ?, 'sandbox_demo', ?, ?, ?, ?, 'paid')`
-  )
-    .bind(crypto.randomUUID(), user.id, user.email, `demo_${crypto.randomUUID()}`, plan.id, amountMinor, currency)
-    .run();
-
-  await c.env.DB.prepare(
-    `INSERT INTO credit_ledger (id, user_id, delta, reason) VALUES (?, ?, ?, ?)`
-  )
-    .bind(crypto.randomUUID(), user.id, plan.aiCredits, `plan_${plan.id}`)
-    .run();
+  await grantPlanEntitlement({
+    env: c.env,
+    userId: user.id,
+    customerEmail: user.email,
+    planId: plan.id,
+    provider: "sandbox_demo",
+    providerPaymentId: `demo_${crypto.randomUUID()}`,
+    currency,
+    amountMinor,
+  });
 
   const updatedUser = await getAuthenticatedUser(c.req.raw, c.env);
   return c.json({ ok: true, user: updatedUser, plan });
+});
+
+app.post("/api/billing/razorpay/order", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) {
+    return c.json({ error: "Please sign in first before purchasing a plan." }, 401);
+  }
+  const keyId = (c.env.RAZORPAY_KEY_ID || "").trim();
+  const keySecret = (c.env.RAZORPAY_KEY_SECRET || "").trim();
+  if (!keyId || !keySecret) {
+    return c.json({ error: "Razorpay keys are not configured yet." }, 503);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as { planId?: PlanId; currency?: "USD" | "INR" };
+  const planId = body.planId;
+  if (!planId || !(planId in PLANS) || planId === "free") {
+    return c.json({ error: "Valid paid planId required." }, 400);
+  }
+  const plan = PLANS[planId];
+  const currency: "INR" | "USD" = body.currency === "USD" ? "USD" : "INR";
+  const amountMinor = (currency === "INR" ? plan.priceInr : plan.priceUsd) * 100;
+
+  const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      amount: amountMinor,
+      currency,
+      receipt: `whzy_${Date.now()}_${user.id.slice(0, 8)}`,
+      notes: {
+        user_id: user.id,
+        customer_email: user.email,
+        plan_id: plan.id,
+      },
+    }),
+  });
+
+  const rzpData = (await rzpRes.json().catch(() => ({}))) as {
+    id?: string;
+    amount?: number;
+    currency?: string;
+    error?: { description?: string };
+  };
+  if (!rzpRes.ok || !rzpData.id) {
+    return c.json(
+      { error: rzpData.error?.description || "Failed to initialize Razorpay order." },
+      502
+    );
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO payments (id, user_id, customer_email, provider, provider_payment_id, plan_id, amount_minor, currency, status)
+     VALUES (?, ?, ?, 'razorpay_order', ?, ?, ?, ?, 'created')`
+  )
+    .bind(crypto.randomUUID(), user.id, user.email, rzpData.id, plan.id, amountMinor, currency)
+    .run();
+
+  return c.json({
+    order_id: rzpData.id,
+    amount: rzpData.amount ?? amountMinor,
+    currency: rzpData.currency ?? currency,
+    key_id: keyId,
+    plan,
+    customer: { email: user.email, name: user.name || "Customer" },
+  });
+});
+
+app.post("/api/billing/razorpay/verify", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) {
+    return c.json({ error: "Please sign in first." }, 401);
+  }
+  const keySecret = (c.env.RAZORPAY_KEY_SECRET || "").trim();
+  if (!keySecret) {
+    return c.json({ error: "Razorpay secret not configured." }, 503);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    razorpay_order_id?: string;
+    razorpay_payment_id?: string;
+    razorpay_signature?: string;
+    planId?: PlanId;
+    currency?: "USD" | "INR";
+  };
+
+  if (!body.razorpay_order_id || !body.razorpay_payment_id || !body.razorpay_signature) {
+    return c.json({ error: "Missing Razorpay payment confirmation fields." }, 400);
+  }
+  const planId = body.planId;
+  if (!planId || !(planId in PLANS) || planId === "free") {
+    return c.json({ error: "Valid paid planId required." }, 400);
+  }
+
+  const expectedSig = await hmacSha256Hex(
+    keySecret,
+    `${body.razorpay_order_id}|${body.razorpay_payment_id}`
+  );
+  if (!timingSafeEqualHex(expectedSig, body.razorpay_signature.trim().toLowerCase())) {
+    return c.json({ error: "Invalid Razorpay payment signature." }, 400);
+  }
+
+  const plan = PLANS[planId];
+  const currency: "INR" | "USD" = body.currency === "USD" ? "USD" : "INR";
+  const amountMinor = (currency === "INR" ? plan.priceInr : plan.priceUsd) * 100;
+
+  await grantPlanEntitlement({
+    env: c.env,
+    userId: user.id,
+    customerEmail: user.email,
+    planId: plan.id,
+    provider: "razorpay",
+    providerPaymentId: body.razorpay_payment_id,
+    currency,
+    amountMinor,
+  });
+
+  const updatedUser = await getAuthenticatedUser(c.req.raw, c.env);
+  return c.json({ ok: true, user: updatedUser, plan });
+});
+
+app.post("/api/billing/razorpay/webhook", async (c) => {
+  const secret = (c.env.RAZORPAY_WEBHOOK_SECRET || c.env.RAZORPAY_KEY_SECRET || "").trim();
+  if (!secret) return c.json({ error: "Webhook secret missing." }, 503);
+
+  const signature = (c.req.header("x-razorpay-signature") || "").trim().toLowerCase();
+  const rawBody = await c.req.text();
+  const expectedSig = await hmacSha256Hex(secret, rawBody);
+  if (!timingSafeEqualHex(expectedSig, signature)) {
+    return c.json({ error: "Invalid webhook signature." }, 400);
+  }
+
+  const event = JSON.parse(rawBody) as {
+    event?: string;
+    payload?: {
+      payment?: {
+        entity?: {
+          id?: string;
+          amount?: number;
+          currency?: string;
+          email?: string;
+          notes?: { user_id?: string; customer_email?: string; plan_id?: string };
+        };
+      };
+    };
+  };
+
+  if (event.event === "payment.captured" || event.event === "order.paid") {
+    const p = event.payload?.payment?.entity;
+    const planId = p?.notes?.plan_id as PlanId | undefined;
+    if (p?.id && planId && planId in PLANS && planId !== "free") {
+      let userId = p.notes?.user_id || "";
+      const customerEmail = (p.notes?.customer_email || p.email || "").trim().toLowerCase();
+      if (!userId && customerEmail) {
+        const u = await c.env.DB.prepare(`SELECT id FROM users WHERE email = ?`)
+          .bind(customerEmail)
+          .first<{ id: string }>();
+        if (u) userId = u.id;
+      }
+      if (userId) {
+        await grantPlanEntitlement({
+          env: c.env,
+          userId,
+          customerEmail,
+          planId,
+          provider: "razorpay_webhook",
+          providerPaymentId: p.id,
+          currency: p.currency === "USD" ? "USD" : "INR",
+          amountMinor: p.amount ?? PLANS[planId].priceInr * 100,
+        });
+      }
+    }
+  }
+  return c.json({ ok: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -1223,6 +1437,24 @@ app.get("/contact", () =>
     },
   ])
 );
+
+app.get("/robots.txt", (c) => {
+  const origin = new URL(c.req.url).origin;
+  return new Response(`User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`, {
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+});
+
+app.get("/sitemap.xml", (c) => {
+  const origin = new URL(c.req.url).origin;
+  const urls = ["/", "/terms", "/privacy", "/refund", "/contact"]
+    .map((p) => `<url><loc>${origin}${p}</loc><changefreq>weekly</changefreq></url>`)
+    .join("");
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`;
+  return new Response(xml, {
+    headers: { "Content-Type": "application/xml; charset=utf-8" },
+  });
+});
 
 // Serve Vite-built frontend assets for all non-API routes
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));

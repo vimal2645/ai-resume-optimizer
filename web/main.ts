@@ -57,6 +57,7 @@ const state = {
   } as QuotaSnapshot,
   currency: "USD" as "USD" | "INR",
   demoBilling: false,
+  razorpayEnabled: false,
   latestEditedBytes: null as Uint8Array | null,
   latestEditedName: null as string | null,
   latestEditedMime: null as string | null,
@@ -1414,6 +1415,12 @@ function formatPlanPrice(plan: PlanSpec): string {
   return `$${plan.priceUsd}<span class="muted" style="font-size:13px;"> ${unit}</span>`;
 }
 
+declare global {
+  interface Window {
+    Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
+  }
+}
+
 function renderPricingCards(gridId: string, statusBannerId: string) {
   const grid = document.getElementById(gridId);
   if (!grid) return;
@@ -1423,6 +1430,8 @@ function renderPricingCards(gridId: string, statusBannerId: string) {
     const isFeatured = plan.id === "premium_monthly";
     const btnLabel = isCurrent
       ? "Current Active Plan ✓"
+      : state.razorpayEnabled
+      ? `Pay & Subscribe — ${state.currency === "INR" ? `₹${plan.priceInr}` : `$${plan.priceUsd}`}`
       : state.demoBilling
       ? `Activate ${plan.name} (Test Mode)`
       : `Subscribe — ${state.currency === "INR" ? `₹${plan.priceInr}` : `$${plan.priceUsd}`}`;
@@ -1455,9 +1464,95 @@ function renderPricingCards(gridId: string, statusBannerId: string) {
         openAuthModal("register", "Create or sign into your account first to activate a plan.");
         return;
       }
+
+      if (state.razorpayEnabled) {
+        btn.disabled = true;
+        btn.textContent = "Opening Razorpay...";
+        try {
+          const orderRes = await fetch("/api/billing/razorpay/order", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ planId, currency: state.currency }),
+          });
+          const orderData = (await orderRes.json()) as {
+            order_id?: string;
+            amount?: number;
+            currency?: string;
+            key_id?: string;
+            plan?: PlanSpec;
+            customer?: { email: string; name: string };
+            error?: string;
+          };
+          if (!orderRes.ok || !orderData.order_id || !orderData.key_id) {
+            throw new Error(orderData.error || "Could not start Razorpay checkout.");
+          }
+          if (typeof window.Razorpay !== "function") {
+            throw new Error("Razorpay Checkout script is still loading. Please try again in a second.");
+          }
+          const rzp = new window.Razorpay({
+            key: orderData.key_id,
+            amount: orderData.amount,
+            currency: orderData.currency,
+            name: "whzy-scanner",
+            description: `${orderData.plan?.name || planId} (${orderData.customer?.email || state.user.email})`,
+            order_id: orderData.order_id,
+            prefill: {
+              name: orderData.customer?.name || state.user.name || "",
+              email: orderData.customer?.email || state.user.email,
+            },
+            theme: { color: "#f0a93b" },
+            handler: async (response: {
+              razorpay_order_id: string;
+              razorpay_payment_id: string;
+              razorpay_signature: string;
+            }) => {
+              try {
+                const verifyRes = await fetch("/api/billing/razorpay/verify", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ ...response, planId, currency: orderData.currency }),
+                });
+                const verifyData = (await verifyRes.json()) as {
+                  ok?: boolean;
+                  plan?: PlanSpec;
+                  error?: string;
+                };
+                if (!verifyRes.ok) throw new Error(verifyData.error || "Verification failed.");
+                await refreshAuth();
+                if (statusEl) {
+                  statusEl.innerHTML = `<div class="alert good">Payment confirmed for <strong>${escapeHtml(
+                    state.user?.email || ""
+                  )}</strong>! Plan <strong>${escapeHtml(
+                    verifyData.plan?.name || planId
+                  )}</strong> is active now.</div>`;
+                }
+                renderPricingCards(gridId, statusBannerId);
+              } catch (err) {
+                if (statusEl) {
+                  statusEl.innerHTML = `<div class="alert err">${escapeHtml(
+                    err instanceof Error ? err.message : "Payment verification failed"
+                  )}</div>`;
+                }
+              }
+            },
+          });
+          rzp.open();
+        } catch (err) {
+          if (statusEl) {
+            statusEl.innerHTML = `<div class="alert err">${escapeHtml(
+              err instanceof Error ? err.message : "Razorpay checkout failed"
+            )}</div>`;
+          }
+        } finally {
+          btn.disabled = false;
+          renderPricingCards(gridId, statusBannerId);
+        }
+        return;
+      }
+
       if (!state.demoBilling) {
         if (statusEl) {
-          statusEl.innerHTML = `<div class="alert warn">Live checkout gateway (Dodo Payments / Razorpay) activates once API keys are configured in Cloudflare secrets.</div>`;
+          statusEl.innerHTML = `<div class="alert warn">Razorpay Checkout activates automatically once <code>RAZORPAY_KEY_ID</code> and <code>RAZORPAY_KEY_SECRET</code> are added to Cloudflare Worker secrets.</div>`;
         }
         return;
       }
@@ -1494,8 +1589,13 @@ function renderPricingCards(gridId: string, statusBannerId: string) {
 async function loadAndRenderPricing() {
   try {
     const res = await fetch("/api/billing/plans");
-    const data = (await res.json()) as { demo_billing?: boolean; currency_hint?: "USD" | "INR" };
+    const data = (await res.json()) as {
+      demo_billing?: boolean;
+      razorpay_enabled?: boolean;
+      currency_hint?: "USD" | "INR";
+    };
     state.demoBilling = Boolean(data.demo_billing);
+    state.razorpayEnabled = Boolean(data.razorpay_enabled);
     if (data.currency_hint && !localStorage.getItem("whzy_currency")) {
       state.currency = data.currency_hint;
     }

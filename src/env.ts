@@ -10,6 +10,9 @@ export interface Env {
   GEMINI_API_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   AUTH_SECRET?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
   APP_NAME?: string;
   DEFAULT_FREE_CREDITS?: string;
   DEFAULT_FREE_SCANS?: string;
