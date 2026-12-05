@@ -74,6 +74,8 @@
         </div>
       </div>
 
+      <div id="lengthPromptBanner" class="hidden" style="margin:14px 0;"></div>
+
       <section id="resultsSection" class="hidden">
         <div class="grid-5" id="metricsRow"></div>
 
@@ -98,6 +100,7 @@
               <p class="muted" style="margin:0;">Uses automatic 3-tier AI fallback (Groq → Gemini → Workers AI): Tier 1 generates, Tier 2/3 run only if Tier 1 fails. Rewrites your full resume for this JD and displays everything right here.</p>
             </div>
             <div class="row-gap">
+              <span id="pageModeBadge" class="quota-pill">Target: 1-Page Crisp</span>
               <button class="primary-btn" id="tailorFullBtn">AI Tailor Full Resume</button>
               <button class="ghost-btn hidden" id="revertFullBtn">Revert AI Edits</button>
             </div>
@@ -193,11 +196,12 @@
     </main>
 
     <footer class="legal-footer">
-      <div>© 2026 whzy-scanner • Career & ATS Tailoring Software • Support: <a href="mailto:support@whzyscanner.com">support@whzyscanner.com</a></div>
+      <div>© 2026 whzy-scanner • Career & ATS Tailoring Software • Support: <a href="mailto:vimalprakashgnesvns@gmail.com">vimalprakashgnesvns@gmail.com</a></div>
       <div class="row-gap">
-        <button type="button" class="link-btn" data-legal="terms">Terms of Service</button>
-        <button type="button" class="link-btn" data-legal="privacy">Privacy Policy</button>
-        <button type="button" class="link-btn" data-legal="refund">Refund Policy</button>
+        <a href="/terms" class="link-btn" data-legal="terms">Terms of Service</a>
+        <a href="/privacy" class="link-btn" data-legal="privacy">Privacy Policy</a>
+        <a href="/refund" class="link-btn" data-legal="refund">No-Refund Policy</a>
+        <a href="/contact" class="link-btn" data-legal="contact">Contact</a>
       </div>
     </footer>
   </div>

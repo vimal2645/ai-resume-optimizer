@@ -141,6 +141,24 @@ export function auditParseability(
     passed.push(`${quantifiedCount}/${bullets.length} bullets include measurable metrics`);
   }
 
+  const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+  const pageCount = hints.pageCount ?? 1;
+  if (pageCount > 1 || wordCount > 650) {
+    score -= 5;
+    issues.push({
+      id: "multi-page-length",
+      severity: "medium",
+      title:
+        pageCount > 1
+          ? `${pageCount}-page resume detected — 1 page recommended`
+          : `Long resume (${wordCount} words) — 1 page recommended`,
+      detail:
+        "Most recruiters and ATS screeners prefer a crisp 1-page resume. Use 'Condense to 1 Page' in AI Tailor & Clean ATS PDF unless you have 10+ years of executive history.",
+    });
+  } else {
+    passed.push("Resume length fits crisp 1-page recruiter standard");
+  }
+
   return {
     score: Math.max(0, Math.min(100, score)),
     passed,

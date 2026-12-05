@@ -478,6 +478,7 @@ export async function tailorProfessionalSummary(params: {
   optimizableSkills: string[];
   estimatedYears: number | null;
   jdContext: string;
+  targetPages?: 1 | "full";
   env: Env;
   byok?: BYOKConfig | null;
 }): Promise<{
@@ -567,6 +568,7 @@ export async function tailorFullResume(params: {
   mustHaveSkills: string[];
   estimatedYears: number | null;
   jdContext: string;
+  targetPages?: 1 | "full";
   env: Env;
   byok?: BYOKConfig | null;
 }): Promise<{
@@ -586,17 +588,18 @@ export async function tailorFullResume(params: {
     mustHaveSkills,
     estimatedYears,
     jdContext,
+    targetPages = 1,
     env,
     byok,
   } = params;
 
-  const targetBullets = bullets.slice(0, 8);
+  const targetBullets = bullets.slice(0, targetPages === 1 ? 6 : 8);
   const verifiedSkills = Array.from(new Set([...matchedSkills, ...optimizableSkills])).slice(0, 14);
   const priorityTerms = Array.from(
     new Set([...optimizableSkills, ...mustHaveSkills])
   ).slice(0, 16);
-  const cacheKey = `full:v4:${await sha256Hex(
-    `${existingSummary}|${targetBullets.join("||")}|${jobTitle}|${priorityTerms.join(",")}|${jdContext.slice(0, 500)}`
+  const cacheKey = `full:v5:${await sha256Hex(
+    `${targetPages}|${existingSummary}|${targetBullets.join("||")}|${jobTitle}|${priorityTerms.join(",")}|${jdContext.slice(0, 500)}`
   )}`;
 
   if (!byok?.apiKey && env.AI_CACHE) {
@@ -620,10 +623,14 @@ export async function tailorFullResume(params: {
       : "hands-on project and internship experience";
 
   const numberedBullets = targetBullets.map((b, i) => `${i}: "${b}"`).join("\n");
+  const lengthRule =
+    targetPages === 1
+      ? `1. STRICT 1-PAGE LENGTH MODE: Rewrite the Professional Summary tightly (2 short sentences, max 40 words) and rewrite EACH numbered bullet strictly concise (13-22 words each) so the full tailored resume fits cleanly on 1 single page without overflow.`
+      : `1. Rewrite the Professional Summary (2-3 sentences, max 58 words) and EACH numbered bullet below (18-34 words each) preserving multi-page depth.`;
   const prompt = `You are a senior technical resume writer tailoring a candidate's resume for a "${jobTitle}" job description.
 RULES (STRICT TRUTHFULNESS & ATS OPTIMIZATION):
-1. Rewrite the Professional Summary (2-3 sentences, max 58 words) highlighting the candidate's verified stack (${verifiedSkills.join(", ")}) and truthfully supported JD focus areas (e.g., data analysis, machine learning, NLP, data quality, statistics, dashboards, ETL pipelines, deployment).
-2. Rewrite EACH numbered bullet below (18-34 words each) using stronger action verbs and mirroring exact terminology from the JD priority list (${priorityTerms.join(", ")}) ONLY where truthfully supported by that bullet's real work (for example: EDA/null-duplicate cleanup -> "data quality", "data validation" & "statistics"; Power BI/Tableau dashboards -> "data visualization" & "business intelligence"; scheduled scrapers -> "batch processing"; deployed apps/chatbots -> "deployment"; RAG chatbots -> "recommendation engines" / "machine learning"). NEVER invent companies, ERP/SAP tools, or domain metrics not implied by the original bullet.
+${lengthRule}
+2. Highlight the candidate's verified stack (${verifiedSkills.join(", ")}) and mirror exact terminology from the JD priority list (${priorityTerms.join(", ")}) ONLY where truthfully supported by that bullet's real work (for example: EDA/null-duplicate cleanup -> "data quality", "data validation" & "statistics"; Power BI/Tableau dashboards -> "data visualization" & "business intelligence"; scheduled scrapers -> "batch processing"; deployed apps/chatbots -> "deployment"; RAG chatbots -> "recommendation engines" / "machine learning"). NEVER invent companies, ERP/SAP tools, or domain metrics not implied by the original bullet.
 3. CRITICAL ATS FORMATTING RULE: Write multi-word skill names with normal ASCII spaces (e.g. "machine learning", "business intelligence", "data quality", "data visualization", "batch processing"), NEVER hyphenated ("machine-learning", "business-intelligence") or non-breaking hyphens.
 4. Return ONLY valid JSON with exact indices:
 {"summary": "...", "bullets": [{"index": 0, "rewritten": "..."}], "notes": "1-sentence summary of improvements"}.

@@ -214,4 +214,47 @@ B.Tech Computer Science
     expect(outText).toContain("EDUCATION");
     expect(outText).toContain("MGKVP");
   });
+
+  it("condenses a long multi-page resume to 1 page when targetPages=1, or preserves multi-page when targetPages='full'", async () => {
+    const longBullets = Array.from({ length: 18 }, (_, i) =>
+      `• Engineered distributed Python, SQL, and Snowflake data pipelines across enterprise ERP datasets for inventory analytics module ${i + 1}, improving throughput by ${20 + i}%.`
+    ).join("\n");
+    const longResume = `JANE DOE
+jane@example.com | +1 555 222 3333
+
+PROFESSIONAL SUMMARY
+Experienced Data Scientist and Analytics Engineer with 5+ years delivering enterprise machine learning, ETL automation, SQL optimization, and executive BI dashboards.
+
+EXPERIENCE
+Senior Data Scientist — Acme Analytics 2022 - Present
+${longBullets}
+
+Data Analyst — Beta Logistics 2019 - 2022
+${longBullets}
+
+KEY PROJECTS
+Supply Chain Forecasting Engine 2023 - Present
+• Built demand planning models reducing stockouts by 18% across regional warehouses.
+• Automated weekly Excel and SQL reporting workflows saving 15 hours per week.
+
+TECHNICAL SKILLS
+Python, SQL, Pandas, NumPy, Snowflake
+
+EDUCATION
+M.S. Data Science — State University 2019`;
+
+    const onePageBytes = await buildCleanAtsResumePdf(longResume, {
+      skillsToAdd: ["Power BI", "Kubernetes"],
+      targetPages: 1,
+    });
+    const onePageDoc = await PDFDocument.load(onePageBytes);
+    expect(onePageDoc.getPageCount()).toBe(1);
+
+    const fullBytes = await buildCleanAtsResumePdf(longResume, {
+      skillsToAdd: ["Power BI", "Kubernetes"],
+      targetPages: "full",
+    });
+    const fullDoc = await PDFDocument.load(fullBytes);
+    expect(fullDoc.getPageCount()).toBeGreaterThan(1);
+  });
 });

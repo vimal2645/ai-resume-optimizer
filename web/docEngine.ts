@@ -38,6 +38,7 @@ export interface InPlaceEditOptions {
   skillsToAdd: string[];
   bulletReplacements?: BulletReplacement[];
   summaryReplacement?: string | null;
+  targetPages?: 1 | "full";
 }
 
 export interface InPlaceEditResult {
@@ -301,9 +302,12 @@ export async function extractResumeFromFile(file: File): Promise<ExtractedFileRe
       if (cleaned) parts.push(cleaned);
     }
     const tablesCount = xml.getElementsByTagName("w:tbl").length;
+    const text = parts.join("\n");
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    const estPages = words > 520 ? Math.min(4, Math.ceil(words / 475)) : 1;
     return {
-      text: parts.join("\n"),
-      pageCount: 1,
+      text,
+      pageCount: estPages,
       multiColumnSuspected: tablesCount > 0,
     };
   }
@@ -1387,11 +1391,57 @@ export async function buildCleanAtsResumeDocx(
   return new Uint8Array(await Packer.toArrayBuffer(doc));
 }
 
-export async function buildCleanAtsResumePdf(
-  resumeText: string,
-  options: InPlaceEditOptions
-): Promise<Uint8Array> {
-  const data = buildCleanTemplateData(resumeText, options);
+function condenseTemplateDataForOnePage(
+  data: ReturnType<typeof buildCleanTemplateData>,
+  trimStep: number
+): ReturnType<typeof buildCleanTemplateData> {
+  const shortenBullets = (lines: string[], maxBullets: number, maxWords: number): string[] => {
+    const out: string[] = [];
+    let bulletCountInRole = 0;
+    for (const raw of lines) {
+      const isBullet = /^[•\-\*\u2022]/.test(raw.trim());
+      if (!isBullet) {
+        bulletCountInRole = 0;
+        out.push(raw);
+        continue;
+      }
+      bulletCountInRole++;
+      if (bulletCountInRole > maxBullets) continue;
+      const body = raw.trim().replace(/^[•\-\*\u2022]\s*/, "");
+      const words = body.split(/\s+/);
+      const trimmed = words.length > maxWords ? `${words.slice(0, maxWords).join(" ")}...` : body;
+      out.push(`• ${trimmed}`);
+    }
+    return out;
+  };
+
+  const summaryWords = data.summary ? data.summary.split(/\s+/) : [];
+  const maxSummaryWords = trimStep === 0 ? 55 : trimStep === 1 ? 40 : 28;
+  const summary =
+    summaryWords.length > maxSummaryWords
+      ? `${summaryWords.slice(0, maxSummaryWords).join(" ")}...`
+      : data.summary;
+
+  const maxExpBullets = trimStep <= 0 ? 4 : trimStep === 1 ? 3 : 2;
+  const maxProjBullets = trimStep <= 0 ? 3 : trimStep === 1 ? 2 : 1;
+  const maxWords = trimStep <= 0 ? 34 : trimStep === 1 ? 24 : 17;
+
+  return {
+    ...data,
+    summary,
+    experienceLines: shortenBullets(data.experienceLines, maxExpBullets, maxWords),
+    projectsLines: shortenBullets(data.projectsLines, maxProjBullets, maxWords),
+    certificationsLines:
+      trimStep >= 2 ? data.certificationsLines.slice(0, 2) : data.certificationsLines,
+    educationLines: trimStep >= 2 ? data.educationLines.slice(0, 3) : data.educationLines,
+  };
+}
+
+async function renderCleanAtsPdfPass(
+  data: ReturnType<typeof buildCleanTemplateData>,
+  compactLevel: 0 | 1,
+  singlePageOnly: boolean
+): Promise<{ doc: PDFDocument; pageCount: number }> {
   const doc = await PDFDocument.create();
   const regular = await doc.embedFont(StandardFonts.TimesRoman);
   const bold = await doc.embedFont(StandardFonts.TimesRomanBold);
@@ -1399,30 +1449,43 @@ export async function buildCleanAtsResumePdf(
 
   const pageW = 612;
   const pageH = 792;
-  const marginX = 36;
+  const marginX = compactLevel === 1 ? 28 : 36;
+  const topY = compactLevel === 1 ? pageH - 26 : pageH - 34;
+  const bottomMinY = compactLevel === 1 ? 22 : 28;
+  const nameSize = compactLevel === 1 ? 13.5 : 15;
+  const contactSize = compactLevel === 1 ? 8.3 : 9;
+  const headingSize = compactLevel === 1 ? 9.2 : 10;
+  const bodySize = compactLevel === 1 ? 8.3 : 9.2;
+  const lineMult = compactLevel === 1 ? 1.13 : 1.22;
   const maxW = pageW - marginX * 2;
-  let page = doc.addPage([pageW, pageH]);
-  let cursorY = pageH - 34;
 
-  const ensureSpace = (needed: number) => {
-    if (cursorY - needed < 28) {
-      page = doc.addPage([pageW, pageH]);
-      cursorY = pageH - 34;
+  let page = doc.addPage([pageW, pageH]);
+  let cursorY = topY;
+  let stopped = false;
+
+  const ensureSpace = (needed: number): boolean => {
+    if (cursorY - needed >= bottomMinY) return true;
+    if (singlePageOnly) {
+      stopped = true;
+      return false;
     }
+    page = doc.addPage([pageW, pageH]);
+    cursorY = topY;
+    return true;
   };
 
   const drawCentered = (text: string, font: typeof regular, size: number, color = rgb(0.08, 0.08, 0.1), gapAfter = 3) => {
     const safe = sanitizeForPdfFont(text, font);
-    if (!safe) return;
+    if (!safe || stopped) return;
     const lines = wrapLines(safe, font, size, maxW);
     for (const line of lines) {
       const w = font.widthOfTextAtSize(line, size);
       const x = Math.max(marginX, (pageW - w) / 2);
-      ensureSpace(size * 1.24);
+      if (!ensureSpace(size * lineMult)) return;
       page.drawText(line, { x, y: cursorY, size, font, color });
-      cursorY -= size * 1.24;
+      cursorY -= size * lineMult;
     }
-    cursorY -= gapAfter;
+    cursorY -= compactLevel === 1 ? Math.max(0.5, gapAfter * 0.5) : gapAfter;
   };
 
   const drawWrapped = (
@@ -1434,24 +1497,24 @@ export async function buildCleanAtsResumePdf(
     indentX = 0
   ) => {
     const safe = sanitizeForPdfFont(text, font);
-    if (!safe) return;
+    if (!safe || stopped) return;
     const wrapped = wrapLines(safe, font, size, maxW - indentX);
     for (const line of wrapped) {
-      ensureSpace(size * 1.22);
+      if (!ensureSpace(size * lineMult)) return;
       page.drawText(line, { x: marginX + indentX, y: cursorY, size, font, color });
-      cursorY -= size * 1.22;
+      cursorY -= size * lineMult;
     }
-    cursorY -= gapAfter;
+    cursorY -= compactLevel === 1 ? Math.max(0.5, gapAfter * 0.5) : gapAfter;
   };
 
   // Centered Header (Name + optional subtitle + contact)
-  drawCentered(data.name.toUpperCase(), bold, 15, rgb(0.05, 0.07, 0.12), 1.5);
+  drawCentered(data.name.toUpperCase(), bold, nameSize, rgb(0.05, 0.07, 0.12), 1.5);
   if (data.contactLine) {
     for (const cLine of data.contactLine.split("\n").slice(0, 3)) {
-      drawCentered(cLine, regular, 9, rgb(0.25, 0.28, 0.34), 1.5);
+      drawCentered(cLine, regular, contactSize, rgb(0.25, 0.28, 0.34), 1.5);
     }
   }
-  cursorY -= 3;
+  cursorY -= compactLevel === 1 ? 1.5 : 3;
 
   const splitRoleAndDate = (line: string): { left: string; date: string } | null => {
     const m = line.match(
@@ -1469,44 +1532,45 @@ export async function buildCleanAtsResumePdf(
   };
 
   const drawSection = (title: string, lines: string[], isRoleSection = false) => {
-    if (!lines.length) return;
-    ensureSpace(28);
-    cursorY -= 3;
-    page.drawText(title, { x: marginX, y: cursorY, size: 10, font: bold, color: rgb(0.06, 0.08, 0.14) });
-    cursorY -= 3;
+    if (!lines.length || stopped) return;
+    if (!ensureSpace(compactLevel === 1 ? 20 : 28)) return;
+    cursorY -= compactLevel === 1 ? 1.5 : 3;
+    page.drawText(title, { x: marginX, y: cursorY, size: headingSize, font: bold, color: rgb(0.06, 0.08, 0.14) });
+    cursorY -= compactLevel === 1 ? 2.5 : 3;
     page.drawRectangle({ x: marginX, y: cursorY, width: maxW, height: 0.75, color: rgb(0.3, 0.34, 0.4) });
-    cursorY -= 10.5;
+    cursorY -= compactLevel === 1 ? 8.5 : 10.5;
 
     for (const rawLine of lines) {
+      if (stopped) return;
       const isBullet = /^[•\-\*\u2022]/.test(rawLine.trim());
       if (isBullet) {
         const cleanBody = rawLine.trim().replace(/^[•\-\*\u2022]\s*/, "");
-        ensureSpace(12);
-        page.drawText("•", { x: marginX + 4, y: cursorY, size: 9.2, font: bold, color: rgb(0.12, 0.12, 0.14) });
-        drawWrapped(cleanBody, regular, 9.2, rgb(0.12, 0.12, 0.14), 1.8, 13);
+        if (!ensureSpace(bodySize * 1.25)) return;
+        page.drawText("•", { x: marginX + 4, y: cursorY, size: bodySize, font: bold, color: rgb(0.12, 0.12, 0.14) });
+        drawWrapped(cleanBody, regular, bodySize, rgb(0.12, 0.12, 0.14), 1.8, 13);
         continue;
       }
 
       if (isRoleSection) {
         const roleDate = splitRoleAndDate(rawLine);
         if (roleDate) {
-          ensureSpace(14);
+          if (!ensureSpace(13)) return;
           const safeLeft = sanitizeForPdfFont(roleDate.left, bold);
           const safeDate = sanitizeForPdfFont(roleDate.date, italic);
-          const dateW = italic.widthOfTextAtSize(safeDate, 9.2);
+          const dateW = italic.widthOfTextAtSize(safeDate, bodySize);
           const leftMaxW = maxW - dateW - 12;
-          let leftFontSize = 9.4;
+          let leftFontSize = bodySize + 0.2;
           if (bold.widthOfTextAtSize(safeLeft, leftFontSize) > leftMaxW) {
-            leftFontSize = 8.8;
+            leftFontSize = Math.max(7.6, bodySize - 0.4);
           }
           page.drawText(safeLeft, { x: marginX, y: cursorY, size: leftFontSize, font: bold, color: rgb(0.08, 0.1, 0.14) });
-          page.drawText(safeDate, { x: marginX + maxW - dateW, y: cursorY, size: 9.2, font: italic, color: rgb(0.25, 0.28, 0.34) });
-          cursorY -= 11.5;
+          page.drawText(safeDate, { x: marginX + maxW - dateW, y: cursorY, size: bodySize, font: italic, color: rgb(0.25, 0.28, 0.34) });
+          cursorY -= compactLevel === 1 ? 10 : 11.5;
           continue;
         }
       }
 
-      drawWrapped(rawLine, regular, 9.2, rgb(0.12, 0.12, 0.14), 1.8, 0);
+      drawWrapped(rawLine, regular, bodySize, rgb(0.12, 0.12, 0.14), 1.8, 0);
     }
   };
 
@@ -1517,7 +1581,43 @@ export async function buildCleanAtsResumePdf(
   if (data.skillsLine) drawSection("TECHNICAL SKILLS", [data.skillsLine]);
   drawSection("EDUCATION", data.educationLines, true);
 
-  return await doc.save();
+  return { doc, pageCount: doc.getPageCount() };
+}
+
+export async function buildCleanAtsResumePdf(
+  resumeText: string,
+  options: InPlaceEditOptions
+): Promise<Uint8Array> {
+  const baseData = buildCleanTemplateData(resumeText, options);
+
+  if (options.targetPages !== 1) {
+    const fullPass = await renderCleanAtsPdfPass(baseData, 0, false);
+    return await fullPass.doc.save();
+  }
+
+  // Pass 1: Standard layout — if it already fits on 1 page, keep generous typography
+  const standardPass = await renderCleanAtsPdfPass(baseData, 0, false);
+  if (standardPass.pageCount === 1) {
+    return await standardPass.doc.save();
+  }
+
+  // Pass 2: Compact 1-page typography without trimming text
+  const compactPass = await renderCleanAtsPdfPass(baseData, 1, false);
+  if (compactPass.pageCount === 1) {
+    return await compactPass.doc.save();
+  }
+
+  // Pass 3+: Progressive bullet/summary condensation to fit cleanly onto 1 single page
+  for (let step = 0; step <= 2; step++) {
+    const trimmed = condenseTemplateDataForOnePage(baseData, step);
+    const trimmedPass = await renderCleanAtsPdfPass(trimmed, 1, false);
+    if (trimmedPass.pageCount === 1) {
+      return await trimmedPass.doc.save();
+    }
+  }
+
+  const hardPass = await renderCleanAtsPdfPass(condenseTemplateDataForOnePage(baseData, 2), 1, true);
+  return await hardPass.doc.save();
 }
 
 export async function buildCoverLetterDocx(params: {

@@ -404,4 +404,19 @@ describe("Cloudflare Worker API & Zero-Drain Protections", () => {
     );
     expect(afterSub.status).toBe(200);
   });
+
+  it("serves standalone KYC legal pages with email-only contact and strict no-refund policy", async () => {
+    const env = makeEnv();
+    for (const path of ["/terms", "/privacy", "/refund", "/contact"]) {
+      const res = await worker.fetch(new Request(`http://localhost${path}`), env);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("vimalprakashgnesvns@gmail.com");
+      expect(html).not.toContain("9336058326");
+    }
+    const refundRes = await worker.fetch(new Request("http://localhost/refund"), env);
+    const refundHtml = await refundRes.text();
+    expect(refundHtml).toContain("3 free ATS");
+    expect(refundHtml.toLowerCase()).toContain("non-refundable");
+  });
 });

@@ -43,6 +43,7 @@ const state = {
   resumeText: "",
   jdText: "",
   pageCount: 1,
+  targetPages: 1 as 1 | "full",
   multiColumnSuspected: false,
   analysis: null as AnalyzeResponse | null,
   user: null as AuthUser | null,
@@ -296,6 +297,7 @@ async function handleResumeSelect(file: File) {
     const extracted = await extractResumeFromFile(file);
     state.resumeText = extracted.text;
     state.pageCount = extracted.pageCount;
+    state.targetPages = 1;
     state.multiColumnSuspected = extracted.multiColumnSuspected;
     const optWarn = /_optimized\.(pdf|docx)$/i.test(file.name)
       ? " — Warning: upload your ORIGINAL resume rather than a previously exported _optimized file to avoid stacking edits."
@@ -303,6 +305,7 @@ async function handleResumeSelect(file: File) {
     $("fileMeta").textContent = `Extracted ${extracted.text.length} chars (${extracted.pageCount} page${extracted.pageCount > 1 ? "s" : ""})${
       extracted.multiColumnSuspected ? " — multi-column layout detected" : ""
     }${optWarn}`;
+    renderLengthPrompt();
   } catch (err) {
     $("fileMeta").textContent = err instanceof Error ? err.message : "Failed to parse file.";
   }
@@ -400,8 +403,61 @@ $("analyzeBtn").addEventListener("click", async () => {
   }
 });
 
+function updatePageModeBadge() {
+  const badge = document.getElementById("pageModeBadge");
+  if (!badge) return;
+  badge.textContent =
+    state.targetPages === 1
+      ? "Target: Strict 1-Page"
+      : `Target: Full Length (${Math.max(2, state.pageCount)} Pages)`;
+}
+
+function renderLengthPrompt() {
+  const banner = document.getElementById("lengthPromptBanner");
+  if (!banner) return;
+  const wordCount = state.resumeText.trim().split(/\s+/).filter(Boolean).length;
+  const isMultiPage = state.pageCount > 1 || wordCount > 520;
+  updatePageModeBadge();
+
+  if (!isMultiPage) {
+    banner.classList.add("hidden");
+    banner.innerHTML = "";
+    return;
+  }
+
+  const pageLabel = state.pageCount > 1 ? `${state.pageCount} pages` : `~${Math.max(2, Math.ceil(wordCount / 475))} pages (${wordCount} words)`;
+  const isOne = state.targetPages === 1;
+  banner.classList.remove("hidden");
+  banner.innerHTML = `
+    <div class="alert warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0;">
+      <div style="flex:1;min-width:260px;">
+        <strong>Multi-Page Resume Detected (${escapeHtml(pageLabel)}):</strong>
+        Recruiters and ATS screeners strongly prefer a crisp <strong>1-page</strong> resume unless 10+ yrs senior.
+        Would you like us to condense your tailored resume &amp; Clean ATS PDF into <strong>1 tight page</strong>, or keep all <strong>${escapeHtml(pageLabel)}</strong>?
+        <div class="muted" style="margin-top:4px;font-size:12px;">
+          Active setting: <strong>${isOne ? "Condense to 1 Page (AI Tailor + Clean ATS PDF)" : `Keep Full ${escapeHtml(pageLabel)}`}</strong>
+        </div>
+      </div>
+      <div class="row-gap">
+        <button type="button" class="${isOne ? "primary-btn" : "ghost-btn"}" id="chooseOnePageBtn">Condense to 1 Page (Recommended)</button>
+        <button type="button" class="${!isOne ? "primary-btn" : "ghost-btn"}" id="chooseFullPagesBtn">Keep ${escapeHtml(pageLabel)}</button>
+      </div>
+    </div>
+  `;
+
+  $("chooseOnePageBtn").addEventListener("click", () => {
+    state.targetPages = 1;
+    renderLengthPrompt();
+  });
+  $("chooseFullPagesBtn").addEventListener("click", () => {
+    state.targetPages = "full";
+    renderLengthPrompt();
+  });
+}
+
 function renderAnalysis(a: AnalyzeResponse) {
   $("resultsSection").classList.remove("hidden");
+  renderLengthPrompt();
 
   $("metricsRow").innerHTML = `
     <div class="metric-card">
@@ -665,6 +721,7 @@ $("tailorFullBtn").addEventListener("click", async () => {
         mustHaveSkills: [...a.job_keywords.must_have, ...a.job_keywords.nice_to_have.slice(0, 8)],
         estimatedYears: a.experience_audit.estimatedYears,
         jdContext: state.jdText.slice(0, 800),
+        targetPages: state.targetPages,
       }),
     });
     const data = (await res.json()) as {
@@ -1011,12 +1068,15 @@ $("exportCleanPdfBtn").addEventListener("click", async () => {
     skillsToAdd: getSelectedSkills(),
     bulletReplacements: getBulletReplacementsList(),
     summaryReplacement: state.summaryReplacement,
+    targetPages: state.targetPages,
   });
   const baseName = state.file ? state.file.name.replace(/\.(pdf|docx)$/i, "") : "resume";
-  const outName = `${baseName}_ATS_Clean.pdf`;
+  const suffix = state.targetPages === 1 ? "_ATS_Clean_1Page.pdf" : "_ATS_Clean.pdf";
+  const outName = `${baseName}${suffix}`;
   state.latestEditedBytes = bytes;
   state.latestEditedName = outName;
   state.latestEditedMime = "application/pdf";
+  $("editResultBox").innerHTML = `<div class="alert good">Generated <strong>${escapeHtml(outName)}</strong> (${state.targetPages === 1 ? "condensed to strict 1-page ATS layout" : "full multi-page ATS layout"}).</div>`;
   downloadBytes(bytes, outName, "application/pdf");
 });
 
@@ -1461,21 +1521,26 @@ $("closePricingModalBtn").addEventListener("click", () => pricingModal.close());
 const LEGAL_COPY: Record<string, { title: string; body: string }> = {
   terms: {
     title: "Terms of Service",
-    body: "whzy-scanner provides automated ATS keyword scoring, resume formatting, and AI-assisted tailoring software. Users remain solely responsible for reviewing and verifying all statements on generated resumes and cover letters prior to submitting job applications.",
+    body: "whzy-scanner provides automated ATS keyword scoring, resume formatting, and AI-assisted tailoring software. Users remain solely responsible for reviewing and verifying all statements on generated resumes and cover letters prior to submitting job applications. Governed by the laws of India. Support: vimalprakashgnesvns@gmail.com.",
   },
   privacy: {
     title: "Privacy Policy",
-    body: "Free resume parsing runs locally in your browser. Resumes saved in your Vault are stored privately in Cloudflare R2 for your account only and can be deleted anytime. Resume text is never sold or shared with third-party data brokers.",
+    body: "Free resume parsing runs locally in your browser. Resumes you explicitly save in your Vault are stored privately in Cloudflare D1/R2 for your account only and can be deleted anytime. Resume contents and emails are never sold or shared with data brokers. Privacy requests: vimalprakashgnesvns@gmail.com.",
   },
   refund: {
-    title: "Refund & Cancellation Policy",
-    body: "Weekly and Monthly passes do not lock you into long-term contracts. If technical issues prevent you from exporting or using your purchased scans/AI credits, contact support@whzyscanner.com within 7 days of purchase for a full refund.",
+    title: "No-Refund & Cancellation Policy",
+    body: "Every user receives 3 free ATS scans and 2 free AI credits after registration to evaluate the product before buying. Because paid scan quotas and AI credits are provisioned immediately upon payment, all sales are final and non-refundable (except verified duplicate charges or proven technical non-delivery reported within 48 hours to vimalprakashgnesvns@gmail.com).",
+  },
+  contact: {
+    title: "Contact & Support",
+    body: "For support, duplicate-charge checks, or account/data deletion requests, email vimalprakashgnesvns@gmail.com. Inquiries are answered Monday through Saturday within 24–48 hours.",
   },
 };
 
-document.querySelectorAll<HTMLButtonElement>("[data-legal]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const info = LEGAL_COPY[btn.dataset.legal || "terms"];
+document.querySelectorAll<HTMLElement>("[data-legal]").forEach((el) => {
+  el.addEventListener("click", (e) => {
+    e.preventDefault();
+    const info = LEGAL_COPY[el.dataset.legal || "terms"];
     if (!info) return;
     $("legalTitle").textContent = info.title;
     $("legalBody").textContent = info.body;

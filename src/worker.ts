@@ -707,6 +707,7 @@ app.post("/api/ai/tailor-full-resume", async (c) => {
     mustHaveSkills?: string[];
     estimatedYears?: number | null;
     jdContext?: string;
+    targetPages?: 1 | "full";
   };
 
   const result = await tailorFullResume({
@@ -718,6 +719,7 @@ app.post("/api/ai/tailor-full-resume", async (c) => {
     mustHaveSkills: body.mustHaveSkills || [],
     estimatedYears: body.estimatedYears ?? null,
     jdContext: (body.jdContext || "").trim(),
+    targetPages: body.targetPages === "full" ? "full" : 1,
     env: c.env,
     byok,
   });
@@ -1112,6 +1114,115 @@ app.delete("/api/vault/applications/:id", async (c) => {
     .run();
   return c.json({ ok: true });
 });
+
+const SUPPORT_EMAIL = "vimalprakashgnesvns@gmail.com";
+
+function renderLegalPage(title: string, sections: Array<{ heading: string; body: string }>): Response {
+  const blocks = sections
+    .map(
+      (s) =>
+        `<section style="margin-bottom:20px;">
+          <h2 style="font-size:18px;margin:0 0 8px;color:#edf2fb;">${s.heading}</h2>
+          <p style="margin:0;color:#b8c4d9;line-height:1.65;">${s.body}</p>
+        </section>`
+    )
+    .join("");
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${title} — whzy-scanner</title>
+</head>
+<body style="margin:0;background:#0b1120;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;">
+  <main style="max-width:780px;margin:40px auto;padding:28px;background:#111a2e;border:1px solid rgba(148,163,184,0.2);border-radius:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;gap:12px;flex-wrap:wrap;">
+      <strong style="font-size:18px;color:#60a5fa;">whzy-scanner</strong>
+      <a href="/" style="color:#93c5fd;text-decoration:none;font-size:14px;">← Back to Resume Optimizer</a>
+    </div>
+    <h1 style="margin:0 0 18px;font-size:26px;color:#ffffff;">${title}</h1>
+    ${blocks}
+    <hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:24px 0 16px;" />
+    <div style="font-size:13px;color:#94a3b8;display:flex;gap:16px;flex-wrap:wrap;">
+      <span>Support: <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a></span>
+      <a href="/terms" style="color:#93c5fd;">Terms</a>
+      <a href="/privacy" style="color:#93c5fd;">Privacy</a>
+      <a href="/refund" style="color:#93c5fd;">Refund Policy</a>
+      <a href="/contact" style="color:#93c5fd;">Contact</a>
+    </div>
+  </main>
+</body>
+</html>`;
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+app.get("/terms", () =>
+  renderLegalPage("Terms of Service", [
+    {
+      heading: "1. Service Scope",
+      body: "whzy-scanner provides automated ATS keyword scanning, resume structure diagnostics, document formatting, and AI-assisted resume tailoring software delivered digitally online.",
+    },
+    {
+      heading: "2. Account & Pricing",
+      body: "Every registered email account receives 3 free ATS scans and 2 free AI tailoring credits prior to any purchase. Paid plans (Scans Monthly, Weekly Pass, and Monthly Pro) unlock expanded scans and AI generation quota bound strictly to the registered email address used at signup.",
+    },
+    {
+      heading: "3. User Responsibility",
+      body: "Users remain solely responsible for reviewing and verifying the accuracy of all resume edits, metrics, skills, and cover letters before submitting job applications. Governing law: India.",
+    },
+    {
+      heading: "4. Support",
+      body: `For account or billing inquiries, email <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a>.`,
+    },
+  ])
+);
+
+app.get("/privacy", () =>
+  renderLegalPage("Privacy Policy", [
+    {
+      heading: "1. Data We Collect",
+      body: "When you register, we store your email address, display name, salted password hash, scan quota, and subscription billing records in Cloudflare D1.",
+    },
+    {
+      heading: "2. Resume Processing",
+      body: "File text extraction and PDF/DOCX exports run in your browser. Resumes you explicitly save to your private Vault or submit for AI rewriting are associated only with your authenticated account and can be deleted anytime.",
+    },
+    {
+      heading: "3. No Third-Party Data Sale",
+      body: `Your resume contents and contact email are never sold or shared with advertisers or data brokers. Privacy requests may be emailed to <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a>.`,
+    },
+  ])
+);
+
+app.get("/refund", () =>
+  renderLegalPage("Refund & Cancellation Policy", [
+    {
+      heading: "1. Free Trial Before Payment",
+      body: "Every account includes 3 free ATS resume scans and 2 free AI credits after email registration so you can fully test ATS scoring, skill gap diagnostics, and formatting before purchasing a paid plan.",
+    },
+    {
+      heading: "2. Strict No-Refund Policy",
+      body: "Because digital scan quotas and AI compute credits are provisioned immediately upon payment confirmation after your free 3-scan evaluation, all purchases are final and non-refundable.",
+    },
+    {
+      heading: "3. Billing Exceptions & Cancellation",
+      body: `The only exceptions are verified duplicate charges or proven technical non-delivery of paid quota. Contact <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a> within 48 hours with your registered email and payment reference. Subscriptions may be cancelled anytime prior to the next renewal cycle.`,
+    },
+  ])
+);
+
+app.get("/contact", () =>
+  renderLegalPage("Contact & Support", [
+    {
+      heading: "Email Support",
+      body: `For technical assistance, billing queries, duplicate-charge checks, or data deletion requests, reach us at <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a>.`,
+    },
+    {
+      heading: "Response Hours",
+      body: "Support inquiries are handled by email Monday through Saturday, typically within 24–48 business hours.",
+    },
+  ])
+);
 
 // Serve Vite-built frontend assets for all non-API routes
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
