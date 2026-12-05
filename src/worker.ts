@@ -277,8 +277,11 @@ app.post("/api/auth/register", async (c) => {
   const password = body.password || "";
   const name = (body.name || "").trim().slice(0, 80);
 
-  if (!EMAIL_RE.test(email) || password.length < 8) {
-    return c.json({ error: "Valid email and password (min 8 chars) required." }, 400);
+  if (!EMAIL_RE.test(email)) {
+    return c.json({ error: "Please enter a valid email address (for example: name@gmail.com)." }, 400);
+  }
+  if (password.length < 8) {
+    return c.json({ error: "Password must be at least 8 characters long." }, 400);
   }
   const emailDomain = email.split("@")[1] || "";
   if (DISPOSABLE_EMAIL_DOMAINS.has(emailDomain)) {

@@ -1367,21 +1367,24 @@ const byokModal = $<HTMLDialogElement>("byokModal");
 
 let authMode: "login" | "register" = "login";
 
-function setAuthMode(mode: "login" | "register") {
+function setAuthMode(mode: "login" | "register", customHint?: string) {
   authMode = mode;
   $("modeLoginBtn").classList.toggle("active", mode === "login");
   $("modeRegisterBtn").classList.toggle("active", mode === "register");
   $("authName").classList.toggle("hidden", mode === "login");
   $("authModalTitle").textContent =
     mode === "login" ? "Sign In to whzy-scanner" : "Create Free Account (3 Free Scans)";
+  $("authSubtitle").textContent =
+    customHint ||
+    (mode === "login"
+      ? "Sign in with your registered email and password."
+      : "Enter your name, a valid email (e.g. you@gmail.com), and an 8+ character password.");
   $("authSubmitBtn").textContent = mode === "login" ? "Sign In" : "Create Free Account";
   $("authError").textContent = "";
 }
 
 function openAuthModal(mode: "login" | "register" = "login", hint?: string) {
-  setAuthMode(mode);
-  if (hint) $("authSubtitle").textContent = hint;
-  else $("authSubtitle").textContent = "Sign in to access AI Tailoring, R2 Vault & Application Tracker.";
+  setAuthMode(mode, hint);
   authModal.showModal();
 }
 
@@ -1733,13 +1736,27 @@ $("logoutBtn").addEventListener("click", async () => {
 });
 
 async function submitAuth() {
-  const email = $<HTMLInputElement>("authEmail").value.trim();
+  const email = $<HTMLInputElement>("authEmail").value.trim().toLowerCase();
   const password = $<HTMLInputElement>("authPassword").value;
   const name = $<HTMLInputElement>("authName").value.trim();
+  $("authError").textContent = "";
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    $("authError").textContent = "Please enter a valid email address (for example: name@gmail.com).";
+    return;
+  }
+  if (authMode === "register" && password.length < 8) {
+    $("authError").textContent = "Password must be at least 8 characters long.";
+    return;
+  }
+  if (!password) {
+    $("authError").textContent = "Please enter your password.";
+    return;
+  }
+
   const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
   const btn = $<HTMLButtonElement>("authSubmitBtn");
   btn.disabled = true;
-  $("authError").textContent = "";
   try {
     const res = await fetch(endpoint, {
       method: "POST",
