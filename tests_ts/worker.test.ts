@@ -386,6 +386,7 @@ describe("Cloudflare Worker API & Zero-Drain Protections", () => {
       "basic_weekly",
       "premium_monthly",
     ]);
+    expect(plansJson.plans.some((p) => p.id === "basic_weekly" && p.priceUsd === 5 && p.priceInr === 99)).toBe(true);
     expect(plansJson.plans.some((p) => p.priceUsd === 5 && p.priceInr === 399)).toBe(true);
     expect(plansJson.plans.some((p) => p.priceUsd === 10 && p.priceInr === 599)).toBe(true);
 

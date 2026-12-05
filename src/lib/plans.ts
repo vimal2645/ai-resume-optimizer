@@ -55,7 +55,7 @@ export const PLANS: Record<PlanId, PlanSpec> = {
     scansLimit: 50,
     aiCredits: 25,
     priceUsd: 5,
-    priceInr: 399,
+    priceInr: 99,
     badge: "7-DAY SPRINT",
     features: [
       "50 ATS Resume Scans (7 days)",
