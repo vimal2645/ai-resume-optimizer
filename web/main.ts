@@ -1365,31 +1365,48 @@ const pricingModal = $<HTMLDialogElement>("pricingModal");
 const legalModal = $<HTMLDialogElement>("legalModal");
 const byokModal = $<HTMLDialogElement>("byokModal");
 
-let authMode: "login" | "register" = "login";
+let authMode: "login" | "register" | "forgot" = "login";
 
-function setAuthMode(mode: "login" | "register", customHint?: string) {
+function setAuthMode(mode: "login" | "register" | "forgot", customHint?: string) {
   authMode = mode;
   $("modeLoginBtn").classList.toggle("active", mode === "login");
   $("modeRegisterBtn").classList.toggle("active", mode === "register");
-  $("authName").classList.toggle("hidden", mode === "login");
+  $("modeForgotBtn").classList.toggle("active", mode === "forgot");
+  $("authCredFields").classList.toggle("hidden", mode === "forgot");
+  $("forgotPane").classList.toggle("hidden", mode !== "forgot");
+  $("authSubmitBtn").classList.toggle("hidden", mode === "forgot");
+  $("authName").classList.toggle("hidden", mode !== "register");
   $("authModalTitle").textContent =
-    mode === "login" ? "Sign In to whzy-scanner" : "Create Free Account (3 Free Scans)";
+    mode === "login"
+      ? "Sign In to whzy-scanner"
+      : mode === "register"
+      ? "Create Free Account (3 Free Scans)"
+      : "Recover Email ID or Reset Password";
   $("authSubtitle").textContent =
     customHint ||
     (mode === "login"
       ? "Sign in with your registered email and password."
-      : "Enter your name, a valid email (e.g. you@gmail.com), and an 8+ character password.");
+      : mode === "register"
+      ? "Enter your name, a valid email (e.g. you@gmail.com), and an 8+ character password."
+      : "Reset your password via 6-digit email code or find a paid account email using your Razorpay ID.");
   $("authSubmitBtn").textContent = mode === "login" ? "Sign In" : "Create Free Account";
   $("authError").textContent = "";
 }
 
-function openAuthModal(mode: "login" | "register" = "login", hint?: string) {
+function openAuthModal(mode: "login" | "register" | "forgot" = "login", hint?: string) {
   setAuthMode(mode, hint);
   authModal.showModal();
 }
 
 $("modeLoginBtn").addEventListener("click", () => setAuthMode("login"));
 $("modeRegisterBtn").addEventListener("click", () => setAuthMode("register"));
+$("modeForgotBtn").addEventListener("click", () => setAuthMode("forgot"));
+$("toggleAuthPassBtn").addEventListener("click", () => {
+  const inp = $<HTMLInputElement>("authPassword");
+  const isPass = inp.type === "password";
+  inp.type = isPass ? "text" : "password";
+  $("toggleAuthPassBtn").textContent = isPass ? "Hide" : "Show";
+});
 
 function setCurrency(cur: "USD" | "INR") {
   state.currency = cur;
@@ -1726,6 +1743,144 @@ $("closeAccountBtn").addEventListener("click", () => accountModal.close());
 $("accountUpgradeBtn").addEventListener("click", () => {
   accountModal.close();
   void openPricingModal();
+});
+$("toggleChangePassBtn").addEventListener("click", () => {
+  $("changePassBox").classList.toggle("hidden");
+  $("changePassStatus").innerHTML = "";
+});
+$("saveNewPassBtn").addEventListener("click", async () => {
+  const currentPassword = $<HTMLInputElement>("curPassInput").value;
+  const newPassword = $<HTMLInputElement>("newAccountPassInput").value;
+  const statusEl = $("changePassStatus");
+  if (!currentPassword || newPassword.length < 8) {
+    statusEl.innerHTML = `<div class="alert err">Enter your current password and a new 8+ character password.</div>`;
+    return;
+  }
+  const btn = $<HTMLButtonElement>("saveNewPassBtn");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = (await res.json()) as { message?: string; error?: string };
+    if (!res.ok) throw new Error(data.error || "Could not update password.");
+    $<HTMLInputElement>("curPassInput").value = "";
+    $<HTMLInputElement>("newAccountPassInput").value = "";
+    statusEl.innerHTML = `<div class="alert good">${escapeHtml(data.message || "Password updated.")}</div>`;
+  } catch (err) {
+    statusEl.innerHTML = `<div class="alert err">${escapeHtml(
+      err instanceof Error ? err.message : "Error updating password"
+    )}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("haveOtpBtn").addEventListener("click", () => {
+  $("otpResetFields").classList.remove("hidden");
+});
+$("sendResetOtpBtn").addEventListener("click", async () => {
+  const email = $<HTMLInputElement>("forgotEmail").value.trim().toLowerCase();
+  const statusEl = $("forgotStatus");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    statusEl.innerHTML = `<div class="alert err">Enter your registered email address (e.g. you@gmail.com).</div>`;
+    return;
+  }
+  const btn = $<HTMLButtonElement>("sendResetOtpBtn");
+  btn.disabled = true;
+  btn.textContent = "Sending...";
+  try {
+    const res = await fetch("/api/auth/forgot-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+      emailResetConfigured?: boolean;
+      supportEmail?: string;
+    };
+    if (res.status === 503 && data.emailResetConfigured === false) {
+      const mail = data.supportEmail || "vimalprakashgnesvns@gmail.com";
+      const mailto = `mailto:${encodeURIComponent(mail)}?subject=${encodeURIComponent(
+        "whzy-scanner Password / Account Recovery"
+      )}&body=${encodeURIComponent(`Registered Email: ${email}\nRazorpay Payment ID (if paid): \nIssue: `)}`;
+      statusEl.innerHTML = `<div class="alert warn">${escapeHtml(
+        data.error || "Automated reset email not configured yet."
+      )}<div style="margin-top:8px;"><a class="ghost-btn" href="${mailto}" style="display:inline-block;text-decoration:none;">Email Support (${escapeHtml(
+        mail
+      )})</a></div></div>`;
+      return;
+    }
+    if (!res.ok) throw new Error(data.error || "Could not send reset code.");
+    $("otpResetFields").classList.remove("hidden");
+    statusEl.innerHTML = `<div class="alert good">${escapeHtml(
+      data.message || "Reset code sent. Check your inbox and spam folder."
+    )}</div>`;
+  } catch (err) {
+    statusEl.innerHTML = `<div class="alert err">${escapeHtml(
+      err instanceof Error ? err.message : "Reset failed"
+    )}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Send 6-Digit Reset Code";
+  }
+});
+
+$("confirmResetBtn").addEventListener("click", async () => {
+  const email = $<HTMLInputElement>("forgotEmail").value.trim().toLowerCase();
+  const otp = $<HTMLInputElement>("resetOtpInput").value.trim();
+  const newPassword = $<HTMLInputElement>("resetNewPassInput").value;
+  const statusEl = $("forgotStatus");
+  const btn = $<HTMLButtonElement>("confirmResetBtn");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/auth/reset-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, otp, newPassword }),
+    });
+    const data = (await res.json()) as { message?: string; error?: string };
+    if (!res.ok) throw new Error(data.error || "Reset failed.");
+    $<HTMLInputElement>("authEmail").value = email;
+    $<HTMLInputElement>("authPassword").value = newPassword;
+    setAuthMode("login", data.message || "Password reset! Click Sign In below.");
+  } catch (err) {
+    statusEl.innerHTML = `<div class="alert err">${escapeHtml(
+      err instanceof Error ? err.message : "Reset failed"
+    )}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("lookupPayEmailBtn").addEventListener("click", async () => {
+  const paymentId = $<HTMLInputElement>("lookupPayIdInput").value.trim();
+  const outEl = $("lookupPayResult");
+  const btn = $<HTMLButtonElement>("lookupPayEmailBtn");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/auth/recover-by-payment", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paymentId }),
+    });
+    const data = (await res.json()) as { maskedEmail?: string; planId?: string; error?: string };
+    if (!res.ok) throw new Error(data.error || "Lookup failed.");
+    outEl.innerHTML = `<div class="alert good">Registered Email Hint: <strong>${escapeHtml(
+      data.maskedEmail || ""
+    )}</strong> (Plan: ${escapeHtml(data.planId || "paid")})</div>`;
+  } catch (err) {
+    outEl.innerHTML = `<div class="alert warn">${escapeHtml(
+      err instanceof Error ? err.message : "Not found"
+    )}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
 });
 $("logoutBtn").addEventListener("click", async () => {
   await fetch("/api/auth/logout", { method: "POST" });

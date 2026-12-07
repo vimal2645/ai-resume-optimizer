@@ -13,6 +13,9 @@ export interface Env {
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
+  BREVO_API_KEY?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
   APP_NAME?: string;
   DEFAULT_FREE_CREDITS?: string;
   DEFAULT_FREE_SCANS?: string;

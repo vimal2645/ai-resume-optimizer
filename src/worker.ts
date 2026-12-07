@@ -415,6 +415,242 @@ app.post("/api/auth/logout", async (c) => {
   );
 });
 
+function maskEmail(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return "***";
+  if (local.length <= 2) return `${local[0] || "*"}***@${domain}`;
+  return `${local[0]}***${local[local.length - 1]}@${domain}`;
+}
+
+async function sendResetOtpEmail(env: Env, toEmail: string, otp: string): Promise<boolean> {
+  const fromEmail = cleanSecret(env.MAIL_FROM) || SUPPORT_EMAIL;
+  const subject = "whzy-scanner Password Reset Code";
+  const html = `<p>Your <strong>whzy-scanner</strong> password reset code is:</p><h2 style="letter-spacing:4px;">${otp}</h2><p>This code expires in 15 minutes. If you did not request this, ignore this email.</p>`;
+
+  const brevoKey = cleanSecret(env.BREVO_API_KEY);
+  if (brevoKey) {
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": brevoKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        sender: { name: "whzy-scanner", email: fromEmail },
+        to: [{ email: toEmail }],
+        subject,
+        htmlContent: html,
+      }),
+    });
+    return res.ok;
+  }
+
+  const resendKey = cleanSecret(env.RESEND_API_KEY);
+  if (resendKey) {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: `whzy-scanner <${fromEmail}>`,
+        to: [toEmail],
+        subject,
+        html,
+      }),
+    });
+    return res.ok;
+  }
+
+  return false;
+}
+
+app.post("/api/auth/forgot-password", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = await checkRateLimit(c.env.LIMITS, `pwreset_ip:${ip}`, 5, 900);
+  if (!rl.allowed) {
+    return c.json({ error: "Too many reset requests. Please wait 15 minutes." }, 429);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as { email?: string };
+  const email = (body.email || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) {
+    return c.json({ error: "Please enter a valid email address (for example: name@gmail.com)." }, 400);
+  }
+
+  const hasMailer = Boolean(cleanSecret(c.env.BREVO_API_KEY) || cleanSecret(c.env.RESEND_API_KEY));
+  if (!hasMailer) {
+    return c.json(
+      {
+        error: `Automated reset email is not active yet. Email ${SUPPORT_EMAIL} from your registered address (or send your Razorpay Payment ID) for instant account recovery.`,
+        emailResetConfigured: false,
+        supportEmail: SUPPORT_EMAIL,
+      },
+      503
+    );
+  }
+
+  const user = await c.env.DB.prepare(`SELECT id, email FROM users WHERE email = ?`)
+    .bind(email)
+    .first<{ id: string; email: string }>();
+
+  if (user) {
+    const rand = new Uint32Array(1);
+    crypto.getRandomValues(rand);
+    const otp = String(100000 + (rand[0] % 900000));
+    const codeHash = await sha256Hex(`${email}:${otp}`);
+    await c.env.LIMITS.put(
+      `pwreset:${email}`,
+      JSON.stringify({ codeHash, attempts: 0 }),
+      { expirationTtl: 900 }
+    );
+    const sent = await sendResetOtpEmail(c.env, user.email, otp);
+    if (!sent) {
+      return c.json({ error: `Could not deliver reset email right now. Contact ${SUPPORT_EMAIL}.` }, 502);
+    }
+  }
+
+  return c.json({
+    ok: true,
+    message: "If that email is registered, a 6-digit reset code has been sent (valid for 15 minutes).",
+  });
+});
+
+app.post("/api/auth/reset-password", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = await checkRateLimit(c.env.LIMITS, `pwverify_ip:${ip}`, 10, 900);
+  if (!rl.allowed) {
+    return c.json({ error: "Too many attempts. Please wait 15 minutes." }, 429);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    otp?: string;
+    newPassword?: string;
+  };
+  const email = (body.email || "").trim().toLowerCase();
+  const otp = (body.otp || "").trim();
+  const newPassword = body.newPassword || "";
+
+  if (!EMAIL_RE.test(email)) {
+    return c.json({ error: "Valid email address required." }, 400);
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    return c.json({ error: "Enter the 6-digit verification code from your email." }, 400);
+  }
+  if (newPassword.length < 8) {
+    return c.json({ error: "New password must be at least 8 characters long." }, 400);
+  }
+
+  const kvKey = `pwreset:${email}`;
+  const stored = (await c.env.LIMITS.get(kvKey, "json")) as {
+    codeHash?: string;
+    attempts?: number;
+  } | null;
+
+  if (!stored?.codeHash) {
+    return c.json({ error: "Reset code expired or not found. Request a new code." }, 400);
+  }
+
+  const actualHash = await sha256Hex(`${email}:${otp}`);
+  if (!timingSafeEqualHex(stored.codeHash, actualHash)) {
+    const nextAttempts = (stored.attempts || 0) + 1;
+    if (nextAttempts >= 5) {
+      await c.env.LIMITS.delete(kvKey);
+      return c.json({ error: "Too many wrong codes. Please request a new reset code." }, 400);
+    }
+    await c.env.LIMITS.put(
+      kvKey,
+      JSON.stringify({ codeHash: stored.codeHash, attempts: nextAttempts }),
+      { expirationTtl: 900 }
+    );
+    return c.json({ error: "Incorrect reset code. Check your email and try again." }, 400);
+  }
+
+  const user = await c.env.DB.prepare(`SELECT id FROM users WHERE email = ?`)
+    .bind(email)
+    .first<{ id: string }>();
+  if (!user) {
+    return c.json({ error: "Account not found." }, 404);
+  }
+
+  const newHash = await hashPassword(newPassword);
+  await c.env.DB.prepare(
+    `UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`
+  )
+    .bind(newHash, user.id)
+    .run();
+  await c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id).run();
+  await c.env.LIMITS.delete(kvKey);
+
+  return c.json({ ok: true, message: "Password updated. You can now sign in with your new password." });
+});
+
+app.post("/api/auth/change-password", async (c) => {
+  const user = await getAuthenticatedUser(c.req.raw, c.env);
+  if (!user) return c.json({ error: "Sign in required." }, 401);
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    currentPassword?: string;
+    newPassword?: string;
+  };
+  if (!body.currentPassword || (body.newPassword || "").length < 8) {
+    return c.json({ error: "Current password and a new 8+ character password are required." }, 400);
+  }
+
+  const row = await c.env.DB.prepare(`SELECT id, password_hash FROM users WHERE id = ?`)
+    .bind(user.id)
+    .first<{ id: string; password_hash: string }>();
+  if (!row || !(await verifyPassword(body.currentPassword, row.password_hash))) {
+    return c.json({ error: "Current password is incorrect." }, 401);
+  }
+
+  const nextHash = await hashPassword(body.newPassword!);
+  await c.env.DB.prepare(
+    `UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`
+  )
+    .bind(nextHash, user.id)
+    .run();
+
+  return c.json({ ok: true, message: "Password changed successfully." });
+});
+
+app.post("/api/auth/recover-by-payment", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = await checkRateLimit(c.env.LIMITS, `paylookup:${ip}`, 8, 900);
+  if (!rl.allowed) {
+    return c.json({ error: "Rate limit exceeded. Wait 15 minutes." }, 429);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as { paymentId?: string };
+  const pid = (body.paymentId || "").trim();
+  if (pid.length < 8) {
+    return c.json({ error: "Enter a valid Razorpay Payment ID (pay_...) or Order ID (order_...)." }, 400);
+  }
+
+  const row = await c.env.DB.prepare(
+    `SELECT customer_email, plan_id FROM payments WHERE provider_payment_id = ? AND status = 'paid'`
+  )
+    .bind(pid)
+    .first<{ customer_email: string; plan_id: string }>();
+
+  if (!row?.customer_email) {
+    return c.json(
+      {
+        error: `No paid record found for that ID. If you need help finding your email, contact ${SUPPORT_EMAIL}.`,
+      },
+      404
+    );
+  }
+
+  return c.json({
+    ok: true,
+    maskedEmail: maskEmail(row.customer_email),
+    planId: row.plan_id,
+  });
+});
+
 app.get("/api/auth/me", async (c) => {
   const user = await getAuthenticatedUser(c.req.raw, c.env);
   const maxFree = defaultFreeScans(c.env);

@@ -244,17 +244,43 @@
   </dialog>
 
   <!-- AUTH MODAL -->
-  <dialog class="modal" id="authModal">
+  <dialog class="modal" id="authModal" style="max-width:480px;">
     <h3 id="authModalTitle">Sign In to whzy-scanner</h3>
     <div class="row-gap" style="margin:10px 0;">
       <button type="button" class="tab-btn active" id="modeLoginBtn">Sign In</button>
       <button type="button" class="tab-btn" id="modeRegisterBtn">Create Free Account</button>
+      <button type="button" class="tab-btn" id="modeForgotBtn">Forgot ID / Password</button>
     </div>
-    <p id="authSubtitle" class="muted" style="margin:0 0 10px;">Sign in to access AI Tailoring, R2 Vault & Application Tracker.</p>
-    <div style="display:grid;gap:10px;margin:12px 0;">
+    <p id="authSubtitle" class="muted" style="margin:0 0 10px;">Sign in with your registered email and password.</p>
+    <div id="authCredFields" style="display:grid;gap:10px;margin:12px 0;">
       <input type="text" id="authName" class="hidden" placeholder="Full Name" />
       <input type="email" id="authEmail" placeholder="Email address (e.g. you@gmail.com)" />
-      <input type="password" id="authPassword" placeholder="Password (minimum 8 characters)" />
+      <div id="authPassRow" style="display:flex;gap:6px;align-items:center;">
+        <input type="password" id="authPassword" style="flex:1;" placeholder="Password (minimum 8 characters)" />
+        <button type="button" class="ghost-btn" id="toggleAuthPassBtn" style="padding:8px 10px;font-size:12px;">Show</button>
+      </div>
+    </div>
+    <div id="forgotPane" class="hidden" style="display:grid;gap:10px;margin:12px 0;">
+      <input type="email" id="forgotEmail" placeholder="Registered email address (e.g. you@gmail.com)" />
+      <div class="row-gap">
+        <button type="button" class="primary-btn" id="sendResetOtpBtn">Send 6-Digit Reset Code</button>
+        <button type="button" class="ghost-btn" id="haveOtpBtn">I have a code</button>
+      </div>
+      <div id="otpResetFields" class="hidden" style="display:grid;gap:8px;margin-top:4px;">
+        <input type="text" id="resetOtpInput" maxlength="6" placeholder="6-digit code from email" />
+        <input type="password" id="resetNewPassInput" placeholder="New password (minimum 8 characters)" />
+        <button type="button" class="primary-btn" id="confirmResetBtn">Reset Password</button>
+      </div>
+      <div id="forgotStatus"></div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
+      <div class="muted" style="font-size:12.5px;">
+        <strong>Forgot which email ID you used?</strong> Paid users can paste a Razorpay Payment ID (<code>pay_...</code>) or Order ID (<code>order_...</code>) to reveal a masked hint, or email <a href="mailto:vimalprakashgnesvns@gmail.com">vimalprakashgnesvns@gmail.com</a>.
+      </div>
+      <div class="row-gap">
+        <input type="text" id="lookupPayIdInput" style="flex:1;" placeholder="Razorpay Payment ID (pay_...)" />
+        <button type="button" class="ghost-btn" id="lookupPayEmailBtn">Find Email</button>
+      </div>
+      <div id="lookupPayResult"></div>
     </div>
     <div id="authError" class="muted" style="color:var(--coral);margin-bottom:10px;"></div>
     <div class="row-gap">
@@ -267,8 +293,17 @@
   <dialog class="modal" id="accountModal">
     <h3>Your Account & Plan</h3>
     <div id="accountDetails" class="code-box" style="margin:12px 0;"></div>
+    <div id="changePassBox" class="hidden" style="display:grid;gap:8px;margin:10px 0;">
+      <input type="password" id="curPassInput" placeholder="Current password" />
+      <input type="password" id="newAccountPassInput" placeholder="New password (min 8 chars)" />
+      <div class="row-gap">
+        <button type="button" class="primary-btn" id="saveNewPassBtn">Update Password</button>
+      </div>
+      <div id="changePassStatus"></div>
+    </div>
     <div class="row-gap">
       <button type="button" class="primary-btn" id="accountUpgradeBtn">Upgrade Plan</button>
+      <button type="button" class="ghost-btn" id="toggleChangePassBtn">Change Password</button>
       <button type="button" class="ghost-btn" id="logoutBtn">Sign Out</button>
       <button type="button" class="ghost-btn" id="closeAccountBtn">Close</button>
     </div>

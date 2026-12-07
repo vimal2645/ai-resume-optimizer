@@ -38,6 +38,7 @@ function createMemoryD1(): D1Database {
   const users = new Map<string, MockUserRow>();
   const sessions = new Map<string, { user_id: string; expires_at: string }>();
   const paidPaymentIds = new Set<string>();
+  const paymentsByPid = new Map<string, { customer_email: string; plan_id: string }>();
 
   return {
     prepare: (sql: string) => {
@@ -51,6 +52,14 @@ function createMemoryD1(): D1Database {
           if (sql.includes("FROM users WHERE email = ?")) {
             const email = String(args[0] || "").toLowerCase();
             return ([...users.values()].find((u) => u.email === email) ?? null) as T;
+          }
+          if (sql.includes("FROM users WHERE id = ?")) {
+            const uid = String(args[0] || "");
+            return (users.get(uid) ?? null) as T;
+          }
+          if (sql.includes("SELECT customer_email, plan_id FROM payments WHERE provider_payment_id = ?")) {
+            const pid = String(args[0] || "");
+            return (paymentsByPid.get(pid) ?? null) as T;
           }
           if (sql.includes("FROM payments WHERE provider_payment_id = ?")) {
             const pid = String(args[0] || "");
@@ -91,9 +100,21 @@ function createMemoryD1(): D1Database {
           } else if (sql.startsWith("INSERT INTO sessions")) {
             const [, user_id, token_hash] = args as [string, string, string];
             sessions.set(token_hash, { user_id, expires_at: "2099-01-01" });
+          } else if (sql.includes("DELETE FROM sessions WHERE user_id = ?")) {
+            const uid = String(args[0] || "");
+            for (const [k, s] of sessions.entries()) {
+              if (s.user_id === uid) sessions.delete(k);
+            }
+          } else if (sql.includes("UPDATE users SET password_hash = ?")) {
+            const [nextHash, uid] = args as [string, string];
+            const u = users.get(uid);
+            if (u) u.password_hash = nextHash;
           } else if (sql.includes("INSERT INTO payments") && sql.includes("'paid'")) {
-            const [, , , , providerPaymentId] = args as [string, string, string, string, string];
+            const [, , customerEmail, , providerPaymentId, planId] = args as [
+              string, string, string, string, string, string
+            ];
             paidPaymentIds.add(providerPaymentId);
+            paymentsByPid.set(providerPaymentId, { customer_email: customerEmail, plan_id: planId });
           } else if (sql.includes("UPDATE users") && sql.includes("SET plan = ?")) {
             const [plan, scansLimit, creditsDelta, uid] = args as [string, number, number, string];
             const u = users.get(uid);
@@ -501,5 +522,108 @@ describe("Cloudflare Worker API & Zero-Drain Protections", () => {
     expect(verifyJson.user.plan).toBe("premium_monthly");
     expect(verifyJson.user.scans_limit).toBe(999999);
     expect(verifyJson.user.email).toBe("buyer@example.com");
+
+    const lookupRes = await worker.fetch(
+      new Request("http://localhost/api/auth/recover-by-payment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paymentId: "pay_test_111" }),
+      }),
+      env
+    );
+    expect(lookupRes.status).toBe(200);
+    const lookupJson = (await lookupRes.json()) as { maskedEmail: string };
+    expect(lookupJson.maskedEmail).toBe("b***r@example.com");
+  });
+
+  it("supports Forgot Password OTP reset and logged-in password change", async () => {
+    const env = makeEnv();
+    const authHeader = await registerUser(env, "resetme@example.com");
+
+    // Without mail provider configured -> returns clear 503 fallback with supportEmail
+    const noMail = await worker.fetch(
+      new Request("http://localhost/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "resetme@example.com" }),
+      }),
+      env
+    );
+    expect(noMail.status).toBe(503);
+
+    // With Brevo configured -> captures OTP sent to email & resets password
+    env.BREVO_API_KEY = "xkeysib-test-123";
+    let sentHtml = "";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body || "{}")) as { htmlContent?: string };
+      sentHtml = payload.htmlContent || "";
+      return new Response(JSON.stringify({ messageId: "ok" }), { status: 201 });
+    });
+
+    const sentRes = await worker.fetch(
+      new Request("http://localhost/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "resetme@example.com" }),
+      }),
+      env
+    );
+    fetchSpy.mockRestore();
+    expect(sentRes.status).toBe(200);
+    const otpMatch = sentHtml.match(/\b(\d{6})\b/);
+    expect(otpMatch).not.toBeNull();
+    const otp = otpMatch![1];
+
+    const badOtp = await worker.fetch(
+      new Request("http://localhost/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "resetme@example.com", otp: "000000", newPassword: "NewPassword9!" }),
+      }),
+      env
+    );
+    expect(badOtp.status).toBe(400);
+
+    const okReset = await worker.fetch(
+      new Request("http://localhost/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "resetme@example.com", otp, newPassword: "NewPassword9!" }),
+      }),
+      env
+    );
+    expect(okReset.status).toBe(200);
+
+    const oldLogin = await worker.fetch(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "resetme@example.com", password: "Password123!" }),
+      }),
+      env
+    );
+    expect(oldLogin.status).toBe(401);
+
+    const newLogin = await worker.fetch(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "resetme@example.com", password: "NewPassword9!" }),
+      }),
+      env
+    );
+    expect(newLogin.status).toBe(200);
+    const newCookie = ((await newLogin.json()) as { token: string }).token;
+
+    const changeRes = await worker.fetch(
+      new Request("http://localhost/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${newCookie}` },
+        body: JSON.stringify({ currentPassword: "NewPassword9!", newPassword: "AnotherPass99!" }),
+      }),
+      env
+    );
+    expect(changeRes.status).toBe(200);
+    expect(authHeader.startsWith("Bearer ")).toBe(true);
   });
 });
