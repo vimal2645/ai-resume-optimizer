@@ -463,6 +463,24 @@ async function sendResetOtpEmail(env: Env, toEmail: string, otp: string): Promis
     return res.ok;
   }
 
+  const mailWebhookUrl = cleanSecret(env.MAIL_WEBHOOK_URL);
+  if (mailWebhookUrl) {
+    const res = await fetch(mailWebhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        secret: cleanSecret(env.MAIL_WEBHOOK_SECRET),
+        to: toEmail,
+        subject,
+        html,
+      }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+    if (data && data.ok === false) return false;
+    return true;
+  }
+
   return false;
 }
 
@@ -479,7 +497,11 @@ app.post("/api/auth/forgot-password", async (c) => {
     return c.json({ error: "Please enter a valid email address (for example: name@gmail.com)." }, 400);
   }
 
-  const hasMailer = Boolean(cleanSecret(c.env.BREVO_API_KEY) || cleanSecret(c.env.RESEND_API_KEY));
+  const hasMailer = Boolean(
+    cleanSecret(c.env.BREVO_API_KEY) ||
+      cleanSecret(c.env.RESEND_API_KEY) ||
+      cleanSecret(c.env.MAIL_WEBHOOK_URL)
+  );
   if (!hasMailer) {
     return c.json(
       {

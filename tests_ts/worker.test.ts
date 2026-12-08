@@ -626,4 +626,44 @@ describe("Cloudflare Worker API & Zero-Drain Protections", () => {
     expect(changeRes.status).toBe(200);
     expect(authHeader.startsWith("Bearer ")).toBe(true);
   });
+
+  it("supports Google Apps Script MAIL_WEBHOOK_URL relay for Forgot Password OTP", async () => {
+    const env = makeEnv();
+    await registerUser(env, "appscript@example.com");
+    env.MAIL_WEBHOOK_URL = "https://script.google.com/macros/s/fake-id/exec";
+    env.MAIL_WEBHOOK_SECRET = "relay_secret_77";
+
+    let capturedSecret = "";
+    let capturedHtml = "";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body || "{}")) as { secret?: string; html?: string };
+      capturedSecret = payload.secret || "";
+      capturedHtml = payload.html || "";
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const sent = await worker.fetch(
+      new Request("http://localhost/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "appscript@example.com" }),
+      }),
+      env
+    );
+    fetchSpy.mockRestore();
+    expect(sent.status).toBe(200);
+    expect(capturedSecret).toBe("relay_secret_77");
+    const otp = capturedHtml.match(/\b(\d{6})\b/)?.[1];
+    expect(otp).toBeTruthy();
+
+    const reset = await worker.fetch(
+      new Request("http://localhost/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "appscript@example.com", otp, newPassword: "UpdatedPass12!" }),
+      }),
+      env
+    );
+    expect(reset.status).toBe(200);
+  });
 });
