@@ -32,6 +32,14 @@ import type { AnalyzeResponse, ParsedJD, RoleDetectionResult } from "./lib/types
 
 const app = new Hono<{ Bindings: Env }>();
 
+app.use("*", async (c, next) => {
+  await next();
+  const host = new URL(c.req.url).hostname;
+  if (host.endsWith(".workers.dev")) {
+    c.header("X-Robots-Tag", "noindex, nofollow");
+  }
+});
+
 function getClientIp(req: Request): string {
   return req.headers.get("cf-connecting-ip") || req.headers.get("x-forwarded-for") || "local";
 }
@@ -1715,16 +1723,63 @@ app.get("/contact", () =>
   ])
 );
 
+app.get("/ats-resume-scanner", () =>
+  renderLegalPage("Free ATS Resume Scanner & Keyword Checker (US & Global)", [
+    {
+      heading: "How ATS Resume Scanning Works",
+      body: "Modern Applicant Tracking Systems (Workday, Greenhouse, Lever, iCIMS) parse plain text, section headings, and weighted skill matches before a recruiter reviews your resume. Upload a PDF or DOCX on VPixcel ATS Resume Scanner to get 3 free scans and exact keyword gap analysis.",
+    },
+    {
+      heading: "1-Page Resume Condenser & In-Place Editing",
+      body: "Multi-page resumes are automatically flagged. Choose one-click condensation to a clean 1-page ATS PDF or preserve your existing layout without broken tables or overlapping text.",
+    },
+    {
+      heading: "Start Scanning Free",
+      body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open the ATS Resume Scanner →</a>`,
+    },
+  ])
+);
+
+app.get("/ats-cv-checker", () =>
+  renderLegalPage("ATS CV Checker for Germany, UK & Europe (Lebenslauf & CV)", [
+    {
+      heading: "Optimizing CVs for European & German Employers",
+      body: "European and German hiring portals (StepStone, XING, LinkedIn Europe, SAP SuccessFactors, Workday EU) evaluate machine-readable single-column CVs for required skills, domain terms, and measurable impact.",
+    },
+    {
+      heading: "International USD & Global Card Support",
+      body: "Every account receives 3 free ATS CV scans and 2 AI Tailoring credits. International plans start at $5 USD with automatic browser-side PDF/DOCX processing for privacy.",
+    },
+    {
+      heading: "Check Your CV Now",
+      body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open the ATS CV Checker →</a>`,
+    },
+  ])
+);
+
 app.get("/robots.txt", (c) => {
-  const origin = new URL(c.req.url).origin;
-  return new Response(`User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`, {
+  const url = new URL(c.req.url);
+  if (url.hostname.endsWith(".workers.dev")) {
+    return new Response("User-agent: *\nDisallow: /\n", {
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+  return new Response(`User-agent: *\nAllow: /\nSitemap: ${url.origin}/sitemap.xml\n`, {
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
 });
 
 app.get("/sitemap.xml", (c) => {
   const origin = new URL(c.req.url).origin;
-  const urls = ["/", "/terms", "/privacy", "/refund", "/contact"]
+  const urls = [
+    "/",
+    "/ats-resume-scanner",
+    "/ats-cv-checker",
+    "/terms",
+    "/privacy",
+    "/refund",
+    "/contact",
+  ]
     .map((p) => `<url><loc>${origin}${p}</loc><changefreq>weekly</changefreq></url>`)
     .join("");
   const xml = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`;
