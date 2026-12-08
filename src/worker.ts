@@ -1616,7 +1616,15 @@ app.delete("/api/vault/applications/:id", async (c) => {
 
 const SUPPORT_EMAIL = "vimalprakashgnesvns@gmail.com";
 
-function renderLegalPage(title: string, sections: Array<{ heading: string; body: string }>): Response {
+function renderLegalPage(
+  title: string,
+  sections: Array<{ heading: string; body: string }>,
+  meta: { description?: string; path?: string } = {}
+): Response {
+  const canonicalUrl = `https://ats-resume.vpixcel.com${meta.path || "/"}`;
+  const desc =
+    meta.description ||
+    "VPixcel ATS Resume & CV Scanner — free ATS keyword compatibility check, 1-page condenser, and AI resume tailoring.";
   const blocks = sections
     .map(
       (s) =>
@@ -1631,7 +1639,14 @@ function renderLegalPage(title: string, sections: Array<{ heading: string; body:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
-  <title>${title} — whzy-scanner</title>
+  <meta name="robots" content="index, follow" />
+  <meta name="description" content="${desc}" />
+  <link rel="canonical" href="${canonicalUrl}" />
+  <link rel="icon" type="image/png" href="https://ats-resume.vpixcel.com/logo_transparent.png" />
+  <meta property="og:title" content="${title} — VPixcel ATS Resume Scanner" />
+  <meta property="og:description" content="${desc}" />
+  <meta property="og:url" content="${canonicalUrl}" />
+  <title>${title} — VPixcel ATS Resume Scanner</title>
 </head>
 <body style="margin:0;background:#0b1120;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;">
   <main style="max-width:780px;margin:40px auto;padding:28px;background:#111a2e;border:1px solid rgba(148,163,184,0.2);border-radius:14px;">
@@ -1673,7 +1688,7 @@ app.get("/terms", () =>
       heading: "4. Support",
       body: `For account or billing inquiries, email <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a>.`,
     },
-  ])
+  ], { path: "/terms", description: "Terms of Service for VPixcel ATS Resume & CV Scanner." })
 );
 
 app.get("/privacy", () =>
@@ -1690,7 +1705,7 @@ app.get("/privacy", () =>
       heading: "3. No Third-Party Data Sale",
       body: `Your resume contents and contact email are never sold or shared with advertisers or data brokers. Privacy requests may be emailed to <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a>.`,
     },
-  ])
+  ], { path: "/privacy", description: "Privacy Policy for VPixcel ATS Resume & CV Scanner." })
 );
 
 app.get("/refund", () =>
@@ -1707,7 +1722,7 @@ app.get("/refund", () =>
       heading: "3. Billing Exceptions & Cancellation",
       body: `The only exceptions are verified duplicate charges or proven technical non-delivery of paid quota. Contact <a href="mailto:${SUPPORT_EMAIL}" style="color:#93c5fd;">${SUPPORT_EMAIL}</a> within 48 hours with your registered email and payment reference. Subscriptions may be cancelled anytime prior to the next renewal cycle.`,
     },
-  ])
+  ], { path: "/refund", description: "No-Refund & Cancellation Policy for VPixcel ATS Resume & CV Scanner." })
 );
 
 app.get("/contact", () =>
@@ -1720,41 +1735,107 @@ app.get("/contact", () =>
       heading: "Response Hours",
       body: "Support inquiries are handled by email Monday through Saturday, typically within 24–48 business hours.",
     },
-  ])
+  ], { path: "/contact", description: "Contact Support for VPixcel ATS Resume & CV Scanner." })
 );
 
 app.get("/ats-resume-scanner", () =>
-  renderLegalPage("Free ATS Resume Scanner & Keyword Checker (US & Global)", [
+  renderLegalPage(
+    "Free ATS Resume Scanner & Keyword Checker (US & Global)",
+    [
+      {
+        heading: "How ATS Resume Scanning Works",
+        body: "Modern Applicant Tracking Systems (Workday, Greenhouse, Lever, iCIMS) parse plain text, section headings, and weighted skill matches before a recruiter reviews your resume. Upload a PDF or DOCX on VPixcel ATS Resume Scanner to get 3 free scans and exact keyword gap analysis.",
+      },
+      {
+        heading: "1-Page Resume Condenser & In-Place Editing",
+        body: "Multi-page resumes are automatically flagged. Choose one-click condensation to a clean 1-page ATS PDF or preserve your existing layout without broken tables or overlapping text.",
+      },
+      {
+        heading: "Start Scanning Free",
+        body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open the ATS Resume Scanner →</a>`,
+      },
+    ],
     {
-      heading: "How ATS Resume Scanning Works",
-      body: "Modern Applicant Tracking Systems (Workday, Greenhouse, Lever, iCIMS) parse plain text, section headings, and weighted skill matches before a recruiter reviews your resume. Upload a PDF or DOCX on VPixcel ATS Resume Scanner to get 3 free scans and exact keyword gap analysis.",
-    },
-    {
-      heading: "1-Page Resume Condenser & In-Place Editing",
-      body: "Multi-page resumes are automatically flagged. Choose one-click condensation to a clean 1-page ATS PDF or preserve your existing layout without broken tables or overlapping text.",
-    },
-    {
-      heading: "Start Scanning Free",
-      body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open the ATS Resume Scanner →</a>`,
-    },
-  ])
+      path: "/ats-resume-scanner",
+      description:
+        "Scan your resume PDF or DOCX against any job description for free. Identify missing ATS skills and boost your score above 75% cleanly.",
+    }
+  )
 );
 
 app.get("/ats-cv-checker", () =>
-  renderLegalPage("ATS CV Checker for Germany, UK & Europe (Lebenslauf & CV)", [
+  renderLegalPage(
+    "ATS CV Checker for Germany, UK & Europe (Lebenslauf & CV)",
+    [
+      {
+        heading: "Optimizing CVs for European & German Employers",
+        body: "European and German hiring portals (StepStone, XING, LinkedIn Europe, SAP SuccessFactors, Workday EU) evaluate machine-readable single-column CVs for required skills, domain terms, and measurable impact.",
+      },
+      {
+        heading: "International USD & Global Card Support",
+        body: "Every account receives 3 free ATS CV scans and 2 AI Tailoring credits. International plans start at $5 USD with automatic browser-side PDF/DOCX processing for privacy.",
+      },
+      {
+        heading: "Check Your CV Now",
+        body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open the ATS CV Checker →</a>`,
+      },
+    ],
     {
-      heading: "Optimizing CVs for European & German Employers",
-      body: "European and German hiring portals (StepStone, XING, LinkedIn Europe, SAP SuccessFactors, Workday EU) evaluate machine-readable single-column CVs for required skills, domain terms, and measurable impact.",
-    },
+      path: "/ats-cv-checker",
+      description:
+        "Free ATS CV checker for Germany, UK, and European job applications (StepStone, Workday, SAP). Check CV keywords and export clean PDFs.",
+    }
+  )
+);
+
+app.get("/1-page-resume-condenser", () =>
+  renderLegalPage(
+    "1-Page Resume Condenser — Convert 2–3 Page Resumes to 1 Crisp Page",
+    [
+      {
+        heading: "Why 1 Page Wins Recruiter Reviews",
+        body: "Recruiters typically scan resumes in under 10 seconds. Two or three page resumes with repetitive filler hurt readability for early- and mid-career roles.",
+      },
+      {
+        heading: "Automatic Multi-Page Detection & 1-Page Export",
+        body: "VPixcel detects 2+ page PDF and DOCX resumes automatically, asks whether you want to condense to 1 page or keep full history, and fits your tailored Clean ATS PDF cleanly onto 1 single page without overlapping text.",
+      },
+      {
+        heading: "Condense Your Resume Now",
+        body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Try the 1-Page Resume Condenser →</a>`,
+      },
+    ],
     {
-      heading: "International USD & Global Card Support",
-      body: "Every account receives 3 free ATS CV scans and 2 AI Tailoring credits. International plans start at $5 USD with automatic browser-side PDF/DOCX processing for privacy.",
-    },
+      path: "/1-page-resume-condenser",
+      description:
+        "Automatically condense 2-page or 3-page resumes into a clean, single-page ATS-friendly PDF without losing matched skills.",
+    }
+  )
+);
+
+app.get("/ai-resume-tailor", () =>
+  renderLegalPage(
+    "AI Resume Tailor & Truthful Bullet Rewriter",
+    [
+      {
+        heading: "Truthful Keyword Tailoring (Zero Fabricated Skills)",
+        body: "Unlike generic AI writers that invent fake job metrics, VPixcel distinguishes skills evidenced in your projects from genuinely missing skills so your resume remains accurate in interviews.",
+      },
+      {
+        heading: "Summary, Experience Bullets, Cover Letter & Clean Export",
+        body: "Rewrite your summary and experience bullets to mirror the job description, generate a tailored cover letter and recruiter cold DM, and export Clean ATS PDF/DOCX or edit your original PDF in place.",
+      },
+      {
+        heading: "Try AI Resume Tailor Free",
+        body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open AI Resume Tailor →</a>`,
+      },
+    ],
     {
-      heading: "Check Your CV Now",
-      body: `<a href="https://ats-resume.vpixcel.com/" style="color:#93c5fd;">Open the ATS CV Checker →</a>`,
-    },
-  ])
+      path: "/ai-resume-tailor",
+      description:
+        "Truthful AI resume tailoring for any job description. Rewrite bullets, match ATS keywords, generate cover letters, and export clean PDF/DOCX.",
+    }
+  )
 );
 
 app.get("/robots.txt", (c) => {
@@ -1771,16 +1852,23 @@ app.get("/robots.txt", (c) => {
 
 app.get("/sitemap.xml", (c) => {
   const origin = new URL(c.req.url).origin;
-  const urls = [
-    "/",
-    "/ats-resume-scanner",
-    "/ats-cv-checker",
-    "/terms",
-    "/privacy",
-    "/refund",
-    "/contact",
-  ]
-    .map((p) => `<url><loc>${origin}${p}</loc><changefreq>weekly</changefreq></url>`)
+  const lastmod = "2026-12-09";
+  const entries: Array<[string, string]> = [
+    ["/", "1.0"],
+    ["/ats-resume-scanner", "0.9"],
+    ["/ats-cv-checker", "0.9"],
+    ["/1-page-resume-condenser", "0.9"],
+    ["/ai-resume-tailor", "0.9"],
+    ["/terms", "0.4"],
+    ["/privacy", "0.4"],
+    ["/refund", "0.4"],
+    ["/contact", "0.4"],
+  ];
+  const urls = entries
+    .map(
+      ([p, prio]) =>
+        `<url><loc>${origin}${p}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>${prio}</priority></url>`
+    )
     .join("");
   const xml = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`;
   return new Response(xml, {

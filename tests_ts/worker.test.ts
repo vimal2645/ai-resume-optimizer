@@ -454,7 +454,17 @@ describe("Cloudflare Worker API & Zero-Drain Protections", () => {
     expect(robotsRes.status).toBe(200);
     const sitemapRes = await worker.fetch(new Request("http://localhost/sitemap.xml"), env);
     expect(sitemapRes.status).toBe(200);
-    expect(await sitemapRes.text()).toContain("/refund");
+    const sitemapXml = await sitemapRes.text();
+    expect(sitemapXml).toContain("/refund");
+    expect(sitemapXml).toContain("/1-page-resume-condenser");
+    expect(sitemapXml).toContain("/ai-resume-tailor");
+
+    for (const seoPath of ["/ats-resume-scanner", "/ats-cv-checker", "/1-page-resume-condenser", "/ai-resume-tailor"]) {
+      const seoRes = await worker.fetch(new Request(`https://ats-resume.vpixcel.com${seoPath}`), env);
+      expect(seoRes.status).toBe(200);
+      const seoHtml = await seoRes.text();
+      expect(seoHtml).toContain(`https://ats-resume.vpixcel.com${seoPath}`);
+    }
   });
 
   it("creates Razorpay orders, verifies HMAC signature, and binds plan strictly to customer email", async () => {
