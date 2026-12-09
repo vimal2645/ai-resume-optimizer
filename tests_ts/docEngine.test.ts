@@ -7,6 +7,8 @@ import {
   buildCleanAtsResumePdf,
   editPdfInPlace,
   editPdfSkillsInPlace,
+  estimateDocxPageCount,
+  extractResumeFromFile,
 } from "../web/docEngine";
 
 async function extractAllPdfText(bytes: Uint8Array): Promise<string> {
@@ -256,5 +258,140 @@ M.S. Data Science — State University 2019`;
     });
     const fullDoc = await PDFDocument.load(fullBytes);
     expect(fullDoc.getPageCount()).toBeGreaterThan(1);
+  });
+
+  it("keeps Skills and Education on 3-page->1-page PDF, preserves Achievements on full export, and detects DOCX page breaks", async () => {
+    const roleBullets = Array.from({ length: 10 }, (_, i) =>
+      `• Designed scalable distributed Python, SQL, and Airflow analytics workflows for enterprise forecasting module ${i + 1}, boosting SLA reliability by ${12 + i}%.`
+    ).join("\n");
+    const threePageResume = `ALEX MERCER
+alex@example.com | +1 555 888 9999
+
+PROFESSIONAL SUMMARY
+Principal Data Engineer with 9+ years architecting lakehouse platforms, governance controls, ML pipelines, and financial reporting systems.
+
+EXPERIENCE
+Principal Data Engineer — Nova Cloud 2023 - Present
+${roleBullets}
+
+Senior Data Engineer — Orbit Systems 2020 - 2023
+${roleBullets}
+
+Data Engineer — Vertex Ops 2017 - 2020
+${roleBullets}
+
+Data Analyst — Apex Retail 2015 - 2017
+${roleBullets}
+
+KEY PROJECTS
+Realtime Lakehouse Router 2024 - Present
+• Built streaming ingestion over Kafka and Delta tables handling 40k events/sec.
+• Reduced warehousing compute spend by 32% via partition pruning.
+
+CERTIFICATIONS
+AWS Certified Data Engineer — Associate
+
+ACHIEVEMENTS
+Winner, Global Cloud Data Hackathon 2023
+
+TECHNICAL SKILLS
+Python, SQL, Airflow, Kafka, dbt, AWS
+
+EDUCATION
+M.S. Computer Science — State University 2015`;
+
+    const condensedPdfBytes = await buildCleanAtsResumePdf(threePageResume, {
+      skillsToAdd: ["Kubernetes", "Snowflake"],
+      targetPages: 1,
+    });
+    const condensedDoc = await PDFDocument.load(condensedPdfBytes);
+    expect(condensedDoc.getPageCount()).toBe(1);
+    const condensedText = await extractAllPdfText(condensedPdfBytes);
+    expect(condensedText).toContain("TECHNICAL SKILLS");
+    expect(condensedText).toContain("Kubernetes");
+    expect(condensedText).toContain("EDUCATION");
+    expect(condensedText).toContain("State University");
+
+    const fullPdfBytes = await buildCleanAtsResumePdf(threePageResume, {
+      skillsToAdd: ["Kubernetes"],
+      targetPages: "full",
+    });
+    const fullDoc = await PDFDocument.load(fullPdfBytes);
+    expect(fullDoc.getPageCount()).toBeGreaterThanOrEqual(2);
+    const fullText = await extractAllPdfText(fullPdfBytes);
+    expect(fullText).toContain("ACHIEVEMENTS");
+    expect(fullText).toContain("Global Cloud Data Hackathon");
+
+    const onePageDocx = await buildCleanAtsResumeDocx(threePageResume, {
+      skillsToAdd: ["Kubernetes"],
+      targetPages: 1,
+    });
+    const fullDocx = await buildCleanAtsResumeDocx(threePageResume, {
+      skillsToAdd: ["Kubernetes"],
+      targetPages: "full",
+    });
+    expect(onePageDocx.byteLength).toBeLessThan(fullDocx.byteLength);
+
+    // Compact 2-page DOCX (< 520 words) with explicit page break
+    const compactDocxXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:t>ALEX MERCER</w:t></w:r></w:p>
+          <w:p><w:r><w:t>EXPERIENCE</w:t></w:r></w:p>
+          <w:p><w:r><w:t>• Built Python APIs and SQL schemas.</w:t></w:r></w:p>
+          <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+          <w:p><w:r><w:t>EDUCATION</w:t></w:r></w:p>
+          <w:p><w:r><w:t>B.S. Computer Science</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`;
+    expect(estimateDocxPageCount(compactDocxXml, 25)).toBe(2);
+
+    // 3-page PDF pageCount extraction via extractResumeFromFile
+    const pdf3Doc = await PDFDocument.create();
+    const f3 = await pdf3Doc.embedFont(StandardFonts.Helvetica);
+    pdf3Doc.addPage([612, 792]).drawText("ALEX MERCER — Page 1", { x: 50, y: 720, size: 12, font: f3 });
+    pdf3Doc.addPage([612, 792]).drawText("EXPERIENCE — Page 2", { x: 50, y: 720, size: 12, font: f3 });
+    pdf3Doc.addPage([612, 792]).drawText("EDUCATION — Page 3", { x: 50, y: 720, size: 12, font: f3 });
+    const pdf3Bytes = await pdf3Doc.save();
+    const fakePdf3 = {
+      name: "three_page.pdf",
+      arrayBuffer: async () => pdf3Bytes.buffer,
+    } as unknown as File;
+    const extracted = await extractResumeFromFile(fakePdf3);
+    expect(extracted.pageCount).toBe(3);
+
+    // Multi-line header (email & LinkedIn beyond slice(1,3)) must survive 1-page condensation
+    const multiHeaderResume = `VIMAL PRAKASH
+Data Analyst & Analytics Engineer
+Varanasi, Uttar Pradesh
++91 9336058326
+vimal.dev@example.com
+https://www.linkedin.com/in/vimalprakash
+https://github.com/vimalprakash
+
+PROFESSIONAL SUMMARY
+Analytics engineer experienced in Python, SQL, ETL pipelines, and BI dashboards.
+
+EXPERIENCE
+Data Engineer — Acme Tech 2022 - Present
+• Built ETL pipelines processing 1M+ rows daily with Python and PostgreSQL.
+
+TECHNICAL SKILLS
+Python, SQL, PostgreSQL
+
+EDUCATION
+B.Tech Computer Science — AKTU 2021`;
+
+    const onePageHeaderBytes = await buildCleanAtsResumePdf(multiHeaderResume, {
+      skillsToAdd: ["Docker"],
+      targetPages: 1,
+    });
+    const onePageHeaderDoc = await PDFDocument.load(onePageHeaderBytes);
+    expect(onePageHeaderDoc.getPageCount()).toBe(1);
+    const headerPdfText = await extractAllPdfText(onePageHeaderBytes);
+    expect(headerPdfText).toContain("vimal.dev@example.com");
+    expect(headerPdfText).toContain("9336058326");
+    expect(headerPdfText).toContain("linkedin.com/in/vimalprakash");
+    expect(headerPdfText).toContain("github.com/vimalprakash");
   });
 });

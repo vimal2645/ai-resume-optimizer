@@ -593,7 +593,7 @@ export async function tailorFullResume(params: {
     byok,
   } = params;
 
-  const targetBullets = bullets.slice(0, targetPages === 1 ? 6 : 8);
+  const targetBullets = bullets.slice(0, targetPages === 1 ? 6 : 12);
   const verifiedSkills = Array.from(new Set([...matchedSkills, ...optimizableSkills])).slice(0, 14);
   const priorityTerms = Array.from(
     new Set([...optimizableSkills, ...mustHaveSkills])

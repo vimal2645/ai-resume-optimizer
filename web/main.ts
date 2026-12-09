@@ -404,20 +404,66 @@ $("analyzeBtn").addEventListener("click", async () => {
   }
 });
 
+function isUploadedResumeMultiPage(): boolean {
+  const wordCount = state.resumeText.trim().split(/\s+/).filter(Boolean).length;
+  return state.pageCount > 1 || wordCount > 520;
+}
+
+function getEffectiveMultiPageCount(): number {
+  const wordCount = state.resumeText.trim().split(/\s+/).filter(Boolean).length;
+  return Math.max(2, state.pageCount, Math.ceil(wordCount / 430));
+}
+
 function updatePageModeBadge() {
+  const isMulti = isUploadedResumeMultiPage();
+  const estPages = getEffectiveMultiPageCount();
   const badge = document.getElementById("pageModeBadge");
-  if (!badge) return;
-  badge.textContent =
-    state.targetPages === 1
-      ? "Target: Strict 1-Page"
-      : `Target: Full Length (${Math.max(2, state.pageCount)} Pages)`;
+  if (badge) {
+    badge.textContent =
+      state.targetPages === 1
+        ? "Target: Strict 1-Page"
+        : `Target: Full Length (${estPages} Pages)`;
+  }
+
+  const condenseActive = isMulti && state.targetPages === 1;
+  const applyBtn = document.getElementById("applyEditBtn");
+  const cleanPdfBtn = document.getElementById("exportCleanPdfBtn");
+  const inlineOrigBtn = document.getElementById("inlineDownloadOrigBtn");
+  const inlinePdfBtn = document.getElementById("inlineDownloadCleanPdfBtn");
+
+  if (applyBtn) {
+    applyBtn.className = condenseActive ? "ghost-btn" : "primary-btn";
+    applyBtn.textContent = condenseActive
+      ? `Edit Original (${estPages}p) In-Place`
+      : "Preview & Download Optimized Original";
+  }
+  if (cleanPdfBtn) {
+    cleanPdfBtn.className = condenseActive ? "primary-btn" : "ghost-btn";
+    cleanPdfBtn.textContent = condenseActive
+      ? "Download 1-Page ATS PDF (Recommended)"
+      : isMulti
+      ? `Clean ATS Template (${estPages}p .pdf)`
+      : "Clean ATS Template (.pdf)";
+  }
+  if (inlineOrigBtn) {
+    inlineOrigBtn.className = condenseActive ? "ghost-btn" : "primary-btn";
+    inlineOrigBtn.textContent = condenseActive
+      ? `Edit Original (${estPages}p) In-Place`
+      : "Download Tailored Original Resume";
+  }
+  if (inlinePdfBtn) {
+    inlinePdfBtn.className = condenseActive ? "primary-btn" : "ghost-btn";
+    inlinePdfBtn.textContent = condenseActive
+      ? "Download 1-Page ATS PDF (Recommended)"
+      : "Download Clean ATS PDF";
+  }
 }
 
 function renderLengthPrompt() {
   const banner = document.getElementById("lengthPromptBanner");
   if (!banner) return;
   const wordCount = state.resumeText.trim().split(/\s+/).filter(Boolean).length;
-  const isMultiPage = state.pageCount > 1 || wordCount > 520;
+  const isMultiPage = isUploadedResumeMultiPage();
   updatePageModeBadge();
 
   if (!isMultiPage) {
@@ -715,7 +761,7 @@ $("tailorFullBtn").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json", ...getByokHeaders() },
       body: JSON.stringify({
         existingSummary: a.resume_summary.summary_text,
-        bullets: a.resume_summary.bullets.slice(0, 8),
+        bullets: a.resume_summary.bullets.slice(0, state.targetPages === 1 ? 8 : 14),
         jobTitle: a.job_keywords.job_title,
         matchedSkills: a.score_data.matched_keywords,
         optimizableSkills: a.skill_buckets.optimizable,
@@ -833,6 +879,7 @@ $("tailorFullBtn").addEventListener("click", async () => {
     $("inlineDownloadOrigBtn").addEventListener("click", () => $("applyEditBtn").click());
     $("inlineDownloadCleanPdfBtn").addEventListener("click", () => $("exportCleanPdfBtn").click());
     $("inlineDownloadCleanDocxBtn").addEventListener("click", () => $("exportCleanDocxBtn").click());
+    updatePageModeBadge();
 
     outEl.querySelectorAll<HTMLInputElement>(".full-bullet-cb").forEach((cb) => {
       cb.addEventListener("change", () => {
@@ -1007,9 +1054,13 @@ $("applyEditBtn").addEventListener("click", async () => {
           }, Bullets ${res.bulletsApplied}/${bulletReplacements.length}). For 100% of tailored edits guaranteed without layout shifts, click <strong>Download Clean ATS PDF</strong>.</div>`
         : "";
 
+    const inPlaceMultiNote =
+      isUploadedResumeMultiPage() && state.targetPages === 1
+        ? ` <span class="muted">(Kept original ${getEffectiveMultiPageCount()}-page layout in-place — click <strong>Download 1-Page ATS PDF</strong> for a condensed 1-page PDF.)</span>`
+        : "";
     const summaryBadge = `<div class="alert good">Applied ${res.addedCount} skill(s), ${res.bulletsApplied}/${bulletReplacements.length} bullet rewrite(s)${
       res.summaryApplied ? ", and 1 tailored summary" : ""
-    }.</div>${partialWarn}`;
+    }.${inPlaceMultiNote}</div>${partialWarn}`;
 
     box.innerHTML = `
       ${summaryBadge}
@@ -1042,7 +1093,7 @@ $("applyEditBtn").addEventListener("click", async () => {
     )}</div>`;
   } finally {
     btn.disabled = false;
-    btn.textContent = "Preview & Download Optimized Original";
+    updatePageModeBadge();
   }
 });
 
@@ -1053,13 +1104,16 @@ $("exportCleanDocxBtn").addEventListener("click", async () => {
     skillsToAdd: getSelectedSkills(),
     bulletReplacements: getBulletReplacementsList(),
     summaryReplacement: state.summaryReplacement,
+    targetPages: state.targetPages,
   });
   const baseName = state.file ? state.file.name.replace(/\.(pdf|docx)$/i, "") : "resume";
-  const outName = `${baseName}_ATS_Clean.docx`;
+  const suffix = state.targetPages === 1 ? "_ATS_Clean_1Page.docx" : "_ATS_Clean.docx";
+  const outName = `${baseName}${suffix}`;
   const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   state.latestEditedBytes = bytes;
   state.latestEditedName = outName;
   state.latestEditedMime = mime;
+  $("editResultBox").innerHTML = `<div class="alert good">Generated <strong>${escapeHtml(outName)}</strong> (${state.targetPages === 1 ? "condensed 1-page ATS DOCX" : "full multi-page ATS DOCX"}).</div>`;
   downloadBytes(bytes, outName, mime);
 });
 

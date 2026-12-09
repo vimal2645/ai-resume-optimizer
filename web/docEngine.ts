@@ -112,6 +112,7 @@ async function readPdfLines(bytes: Uint8Array): Promise<{
   pageCount: number;
   multiColumnSuspected: boolean;
   pageSizes: Array<{ width: number; height: number }>;
+  headerLinkUrls: string[];
 }> {
   const loadingTask = pdfjsLib.getDocument({
     data: bytes.slice(),
@@ -120,6 +121,7 @@ async function readPdfLines(bytes: Uint8Array): Promise<{
   const pdf = await loadingTask.promise;
   const lines: PdfLine[] = [];
   const pageSizes: Array<{ width: number; height: number }> = [];
+  const headerLinkUrls: string[] = [];
   let multiColumnHits = 0;
   let totalLines = 0;
 
@@ -127,6 +129,22 @@ async function readPdfLines(bytes: Uint8Array): Promise<{
     const page = await pdf.getPage(p);
     const viewport = page.getViewport({ scale: 1.0 });
     pageSizes.push({ width: viewport.width, height: viewport.height });
+    if (p === 1) {
+      try {
+        const anns = await page.getAnnotations();
+        for (const rawAnn of anns) {
+          const ann = rawAnn as { subtype?: string; url?: string; unsafeUrl?: string };
+          const rawUrl = (ann.url || ann.unsafeUrl || "").trim();
+          if (!rawUrl) continue;
+          const cleaned = rawUrl.replace(/^mailto:/i, "").trim();
+          if (cleaned && !headerLinkUrls.includes(cleaned)) {
+            headerLinkUrls.push(cleaned);
+          }
+        }
+      } catch {
+        // Ignore annotation extraction failures on malformed PDFs
+      }
+    }
     const content = await page.getTextContent();
 
     const items: PdfTextItem[] = [];
@@ -240,6 +258,7 @@ async function readPdfLines(bytes: Uint8Array): Promise<{
     pageCount: pdf.numPages,
     multiColumnSuspected: totalLines > 10 && multiColumnHits / totalLines > 0.18,
     pageSizes,
+    headerLinkUrls,
   };
 }
 
@@ -270,14 +289,32 @@ function getDocxParagraphText(p: Element): string {
   return parts.join("");
 }
 
+export function estimateDocxPageCount(docXml: string, words: number): number {
+  const breakMatches =
+    docXml.match(/<(?:w:lastRenderedPageBreak|w:pageBreakBefore)\b|<w:br\b[^>]*w:type=["']page["']/gi)
+      ?.length ?? 0;
+  const byBreaks = breakMatches > 0 ? Math.min(5, 1 + breakMatches) : 1;
+  const byWords = words > 430 ? Math.min(5, Math.ceil(words / 430)) : 1;
+  return Math.max(byBreaks, byWords);
+}
+
 export async function extractResumeFromFile(file: File): Promise<ExtractedFileResult> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const lower = file.name.toLowerCase();
 
   if (lower.endsWith(".pdf")) {
-    const { lines, pageCount, multiColumnSuspected } = await readPdfLines(bytes);
+    const { lines, pageCount, multiColumnSuspected, headerLinkUrls } = await readPdfLines(bytes);
+    const textLines = lines.map((l) => l.text);
+    const joinedLower = textLines.join("\n").toLowerCase();
+    const missingHeaderUrls = headerLinkUrls.filter((u) => {
+      const stripped = u.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/+$/, "").toLowerCase();
+      return stripped && !joinedLower.includes(stripped);
+    });
+    if (missingHeaderUrls.length && textLines.length) {
+      textLines.splice(1, 0, missingHeaderUrls.join(" | "));
+    }
     return {
-      text: lines.map((l) => l.text).join("\n"),
+      text: textLines.join("\n"),
       pageCount,
       multiColumnSuspected,
     };
@@ -304,7 +341,7 @@ export async function extractResumeFromFile(file: File): Promise<ExtractedFileRe
     const tablesCount = xml.getElementsByTagName("w:tbl").length;
     const text = parts.join("\n");
     const words = text.trim().split(/\s+/).filter(Boolean).length;
-    const estPages = words > 520 ? Math.min(4, Math.ceil(words / 475)) : 1;
+    const estPages = estimateDocxPageCount(docXml, words);
     return {
       text,
       pageCount: estPages,
@@ -1245,6 +1282,156 @@ interface CleanTemplateData {
   projectsLines: string[];
   educationLines: string[];
   certificationsLines: string[];
+  achievementsLines: string[];
+  extraLines: string[];
+}
+
+function extractHeaderAndContactDetails(
+  resumeText: string,
+  headerLines: string[]
+): { name: string; contactLine: string; consumedLines: Set<number> } {
+  const emailRe = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+  const urlRe =
+    /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/[^\s|,;)>]+|github\.com\/[^\s|,;)>]+|gitlab\.com\/[^\s|,;)>]+|kaggle\.com\/[^\s|,;)>]+|leetcode\.com\/[^\s|,;)>]+|huggingface\.co\/[^\s|,;)>]+|portfolio[^\s|,;)>]*)|https?:\/\/[^\s|,;)>]+/gi;
+  const phoneRe = /(?:(?:\+|00)\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?){2,4}\d{3,5}/g;
+
+  const isDateLike = (raw: string) =>
+    /^(?:19|20)\d{2}\s*[-–—/]\s*(?:(?:19|20)\d{2}|present|current)$/i.test(raw.trim());
+
+  const cleanUrl = (u: string) => u.replace(/^https?:\/\/(www\.)?/i, "").replace(/[),.;/]+$/, "");
+  const topBlock = headerLines.slice(0, 10).join("\n");
+
+  const emails: string[] = [];
+  const pushEmail = (val: string) => {
+    const clean = val.trim();
+    if (clean && !emails.some((e) => e.toLowerCase() === clean.toLowerCase())) emails.push(clean);
+  };
+  for (const m of topBlock.match(emailRe) || []) pushEmail(m);
+  for (const m of resumeText.match(emailRe) || []) pushEmail(m);
+
+  const urls: string[] = [];
+  const pushUrl = (val: string) => {
+    const norm = cleanUrl(val);
+    if (
+      norm &&
+      norm.includes(".") &&
+      !emails.some((e) => e.toLowerCase().includes(norm.toLowerCase())) &&
+      !urls.some((u) => u.toLowerCase() === norm.toLowerCase())
+    ) {
+      urls.push(norm);
+    }
+  };
+  for (const m of topBlock.match(urlRe) || []) pushUrl(m);
+  for (const m of resumeText.match(urlRe) || []) {
+    if (/linkedin\.com|github\.com|gitlab\.com|kaggle\.com|leetcode\.com|huggingface\.co/i.test(m)) {
+      pushUrl(m);
+    }
+  }
+
+  const phones: string[] = [];
+  const pushPhone = (val: string) => {
+    const trimmed = val.trim();
+    const digits = trimmed.replace(/\D/g, "");
+    if (
+      digits.length >= 8 &&
+      digits.length <= 15 &&
+      !isDateLike(trimmed) &&
+      !phones.some((p) => p.replace(/\D/g, "") === digits)
+    ) {
+      phones.push(trimmed);
+    }
+  };
+  for (const m of topBlock.match(phoneRe) || []) pushPhone(m);
+  if (!phones.length) {
+    for (const m of resumeText.slice(0, 900).match(phoneRe) || []) pushPhone(m);
+  }
+
+  let name = "";
+  let nameIdx = -1;
+  for (let i = 0; i < Math.min(headerLines.length, 6); i++) {
+    const candidate = headerLines[i]
+      .replace(emailRe, "")
+      .replace(urlRe, "")
+      .replace(phoneRe, "")
+      .replace(/^[•\-\s|/:]+|[•\-\s|/:]+$/g, "")
+      .trim();
+    if (
+      candidate &&
+      !/^(contact|contact\s+details|personal\s+details|resume|curriculum\s+vitae|cv)$/i.test(candidate)
+    ) {
+      name = candidate;
+      nameIdx = i;
+      break;
+    }
+  }
+  if (!name) name = headerLines[0] || "Candidate Name";
+
+  const consumedLines = new Set<number>();
+  if (nameIdx >= 0) consumedLines.add(nameIdx);
+
+  const metaBits: string[] = [];
+  const hasLinkedInUrl = urls.some((u) => /linkedin\.com/i.test(u));
+  const hasGitHubUrl = urls.some((u) => /github\.com/i.test(u));
+
+  for (let i = 0; i < Math.min(headerLines.length, 8); i++) {
+    if (i === nameIdx) continue;
+    const raw = headerLines[i];
+    if (/^[•\-\*\u2022]/.test(raw)) break;
+    const segments = raw
+      .split(/\s*[|•·]\s*|\s{3,}/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let hadContactOrHeaderBit = false;
+    for (const seg of segments) {
+      if (emailRe.test(seg) || urlRe.test(seg) || phoneRe.test(seg)) {
+        emailRe.lastIndex = 0;
+        urlRe.lastIndex = 0;
+        phoneRe.lastIndex = 0;
+        hadContactOrHeaderBit = true;
+        continue;
+      }
+      emailRe.lastIndex = 0;
+      urlRe.lastIndex = 0;
+      phoneRe.lastIndex = 0;
+      if (/^linkedin$/i.test(seg) && hasLinkedInUrl) {
+        hadContactOrHeaderBit = true;
+        continue;
+      }
+      if (/^github$/i.test(seg) && hasGitHubUrl) {
+        hadContactOrHeaderBit = true;
+        continue;
+      }
+      if (
+        seg.length <= 55 &&
+        metaBits.length < 2 &&
+        !/^(contact|contact\s+details|personal\s+details)$/i.test(seg) &&
+        !metaBits.some((b) => b.toLowerCase() === seg.toLowerCase())
+      ) {
+        metaBits.push(seg);
+        hadContactOrHeaderBit = true;
+      }
+    }
+    if (hadContactOrHeaderBit) consumedLines.add(i);
+  }
+
+  const primaryRow = [...emails.slice(0, 2), ...phones.slice(0, 2), ...metaBits].filter(Boolean);
+  const linksRow = urls.slice(0, 4);
+  const linesOut: string[] = [];
+  if (primaryRow.length && linksRow.length) {
+    const singleLine = [...primaryRow, ...linksRow].join(" | ");
+    if (singleLine.length <= 86) {
+      linesOut.push(singleLine);
+    } else {
+      linesOut.push(primaryRow.join(" | "));
+      linesOut.push(linksRow.join(" | "));
+    }
+  } else if (primaryRow.length) {
+    linesOut.push(primaryRow.join(" | "));
+  } else if (linksRow.length) {
+    linesOut.push(linksRow.join(" | "));
+  }
+
+  return { name, contactLine: linesOut.join("\n"), consumedLines };
 }
 
 function buildCleanTemplateData(
@@ -1256,8 +1443,7 @@ function buildCleanTemplateData(
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const name = headerLines[0] || "Candidate Name";
-  const contactLine = headerLines.slice(1, 3).join("\n");
+  const { name, contactLine, consumedLines } = extractHeaderAndContactDetails(resumeText, headerLines);
 
   const applyBulletSwaps = (sectionText: string): string[] => {
     if (!sectionText.trim()) return [];
@@ -1326,6 +1512,16 @@ function buildCleanTemplateData(
       ? options.bulletReplacements.map((b) => `• ${b.replacement.trim()}`)
       : [];
 
+  const fallbackSet = new Set(fallbackOtherBullets.map((l) => stripAlnum(normalizeForMatch(l))));
+  const contactSnippetRe = /^(\+?\d[\d\s\-().]{6,}|[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|(?:www\.|linkedin\.com|github\.com)\S*)$/i;
+  const extraLines = headerLines
+    .filter(
+      (l, idx) =>
+        !consumedLines.has(idx) &&
+        !contactSnippetRe.test(l) &&
+        !fallbackSet.has(stripAlnum(normalizeForMatch(l)))
+    );
+
   return {
     name,
     contactLine,
@@ -1338,6 +1534,11 @@ function buildCleanTemplateData(
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean),
+    achievementsLines: parsed.sections.achievements
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean),
+    extraLines,
   };
 }
 
@@ -1345,7 +1546,12 @@ export async function buildCleanAtsResumeDocx(
   resumeText: string,
   options: InPlaceEditOptions
 ): Promise<Uint8Array> {
-  const data = buildCleanTemplateData(resumeText, options);
+  const baseData = buildCleanTemplateData(resumeText, options);
+  const wordCount = resumeText.trim().split(/\s+/).filter(Boolean).length;
+  const data =
+    options.targetPages === 1
+      ? condenseTemplateDataForOnePage(baseData, wordCount > 800 ? 3 : wordCount > 520 ? 2 : 1)
+      : baseData;
   const children: Paragraph[] = [
     new Paragraph({
       children: [new TextRun({ text: data.name, bold: true, size: 32 })],
@@ -1353,12 +1559,15 @@ export async function buildCleanAtsResumeDocx(
     }),
   ];
   if (data.contactLine) {
-    children.push(
-      new Paragraph({
-        children: [new TextRun({ text: data.contactLine, size: 20, color: "555555" })],
-        spacing: { after: 200 },
-      })
-    );
+    const contactLines = data.contactLine.split("\n").map((l) => l.trim()).filter(Boolean);
+    contactLines.forEach((cLine, idx) => {
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: cLine, size: 20, color: "555555" })],
+          spacing: { after: idx === contactLines.length - 1 ? 200 : 40 },
+        })
+      );
+    });
   }
 
   const addSection = (title: string, lines: string[]) => {
@@ -1386,9 +1595,28 @@ export async function buildCleanAtsResumeDocx(
   addSection("PROJECTS", data.projectsLines);
   addSection("EDUCATION", data.educationLines);
   addSection("CERTIFICATIONS", data.certificationsLines);
+  addSection("ACHIEVEMENTS", data.achievementsLines);
+  addSection("ADDITIONAL HIGHLIGHTS", data.extraLines);
 
   const doc = new Document({ sections: [{ children }] });
   return new Uint8Array(await Packer.toArrayBuffer(doc));
+}
+
+function limitRoleGroups(lines: string[], maxGroups: number): string[] {
+  if (maxGroups <= 0 || !lines.length) return [];
+  const groups: string[][] = [];
+  let current: string[] = [];
+  for (const raw of lines) {
+    const isBullet = /^[•\-\*\u2022]/.test(raw.trim());
+    if (!isBullet && current.some((l) => /^[•\-\*\u2022]/.test(l.trim()))) {
+      groups.push(current);
+      current = [raw];
+    } else {
+      current.push(raw);
+    }
+  }
+  if (current.length) groups.push(current);
+  return groups.slice(0, maxGroups).flat();
 }
 
 function condenseTemplateDataForOnePage(
@@ -1416,30 +1644,49 @@ function condenseTemplateDataForOnePage(
   };
 
   const summaryWords = data.summary ? data.summary.split(/\s+/) : [];
-  const maxSummaryWords = trimStep === 0 ? 55 : trimStep === 1 ? 40 : 28;
+  const maxSummaryWords =
+    trimStep === 0 ? 55 : trimStep === 1 ? 40 : trimStep === 2 ? 28 : trimStep === 3 ? 22 : 18;
   const summary =
     summaryWords.length > maxSummaryWords
       ? `${summaryWords.slice(0, maxSummaryWords).join(" ")}...`
       : data.summary;
 
-  const maxExpBullets = trimStep <= 0 ? 4 : trimStep === 1 ? 3 : 2;
-  const maxProjBullets = trimStep <= 0 ? 3 : trimStep === 1 ? 2 : 1;
-  const maxWords = trimStep <= 0 ? 34 : trimStep === 1 ? 24 : 17;
+  const maxExpBullets = trimStep <= 0 ? 4 : trimStep === 1 ? 3 : trimStep <= 3 ? 2 : 1;
+  const maxProjBullets = trimStep <= 0 ? 3 : trimStep <= 3 ? 1 : 1;
+  const maxWords = trimStep <= 0 ? 34 : trimStep === 1 ? 24 : trimStep === 2 ? 17 : trimStep === 3 ? 14 : 11;
+
+  let expLines = shortenBullets(data.experienceLines, maxExpBullets, maxWords);
+  let projLines = shortenBullets(data.projectsLines, maxProjBullets, maxWords);
+  if (trimStep === 3) {
+    expLines = limitRoleGroups(expLines, 3);
+    projLines = limitRoleGroups(projLines, 2);
+  } else if (trimStep >= 4) {
+    expLines = limitRoleGroups(expLines, 2);
+    projLines = limitRoleGroups(projLines, 1);
+  }
 
   return {
     ...data,
     summary,
-    experienceLines: shortenBullets(data.experienceLines, maxExpBullets, maxWords),
-    projectsLines: shortenBullets(data.projectsLines, maxProjBullets, maxWords),
+    experienceLines: expLines,
+    projectsLines: projLines,
     certificationsLines:
-      trimStep >= 2 ? data.certificationsLines.slice(0, 2) : data.certificationsLines,
-    educationLines: trimStep >= 2 ? data.educationLines.slice(0, 3) : data.educationLines,
+      trimStep >= 4
+        ? []
+        : trimStep >= 3
+        ? data.certificationsLines.slice(0, 1)
+        : trimStep >= 2
+        ? data.certificationsLines.slice(0, 2)
+        : data.certificationsLines,
+    educationLines: trimStep >= 3 ? data.educationLines.slice(0, 2) : trimStep >= 2 ? data.educationLines.slice(0, 3) : data.educationLines,
+    achievementsLines: trimStep >= 2 ? [] : data.achievementsLines.slice(0, 2),
+    extraLines: trimStep >= 1 ? [] : data.extraLines,
   };
 }
 
 async function renderCleanAtsPdfPass(
   data: ReturnType<typeof buildCleanTemplateData>,
-  compactLevel: 0 | 1,
+  compactLevel: 0 | 1 | 2,
   singlePageOnly: boolean
 ): Promise<{ doc: PDFDocument; pageCount: number }> {
   const doc = await PDFDocument.create();
@@ -1449,22 +1696,23 @@ async function renderCleanAtsPdfPass(
 
   const pageW = 612;
   const pageH = 792;
-  const marginX = compactLevel === 1 ? 28 : 36;
-  const topY = compactLevel === 1 ? pageH - 26 : pageH - 34;
-  const bottomMinY = compactLevel === 1 ? 22 : 28;
-  const nameSize = compactLevel === 1 ? 13.5 : 15;
-  const contactSize = compactLevel === 1 ? 8.3 : 9;
-  const headingSize = compactLevel === 1 ? 9.2 : 10;
-  const bodySize = compactLevel === 1 ? 8.3 : 9.2;
-  const lineMult = compactLevel === 1 ? 1.13 : 1.22;
+  const marginX = compactLevel === 2 ? 24 : compactLevel === 1 ? 28 : 36;
+  const topY = compactLevel === 2 ? pageH - 22 : compactLevel === 1 ? pageH - 26 : pageH - 34;
+  const bottomMinY = compactLevel === 2 ? 18 : compactLevel === 1 ? 22 : 28;
+  const nameSize = compactLevel === 2 ? 12.5 : compactLevel === 1 ? 13.5 : 15;
+  const contactSize = compactLevel === 2 ? 7.8 : compactLevel === 1 ? 8.3 : 9;
+  const headingSize = compactLevel === 2 ? 8.6 : compactLevel === 1 ? 9.2 : 10;
+  const bodySize = compactLevel === 2 ? 7.6 : compactLevel === 1 ? 8.3 : 9.2;
+  const lineMult = compactLevel === 2 ? 1.08 : compactLevel === 1 ? 1.13 : 1.22;
   const maxW = pageW - marginX * 2;
 
   let page = doc.addPage([pageW, pageH]);
   let cursorY = topY;
   let stopped = false;
+  let reservedFloor = bottomMinY;
 
   const ensureSpace = (needed: number): boolean => {
-    if (cursorY - needed >= bottomMinY) return true;
+    if (cursorY - needed >= reservedFloor) return true;
     if (singlePageOnly) {
       stopped = true;
       return false;
@@ -1485,7 +1733,7 @@ async function renderCleanAtsPdfPass(
       page.drawText(line, { x, y: cursorY, size, font, color });
       cursorY -= size * lineMult;
     }
-    cursorY -= compactLevel === 1 ? Math.max(0.5, gapAfter * 0.5) : gapAfter;
+    cursorY -= compactLevel >= 1 ? Math.max(0.4, gapAfter * 0.45) : gapAfter;
   };
 
   const drawWrapped = (
@@ -1504,17 +1752,17 @@ async function renderCleanAtsPdfPass(
       page.drawText(line, { x: marginX + indentX, y: cursorY, size, font, color });
       cursorY -= size * lineMult;
     }
-    cursorY -= compactLevel === 1 ? Math.max(0.5, gapAfter * 0.5) : gapAfter;
+    cursorY -= compactLevel >= 1 ? Math.max(0.4, gapAfter * 0.45) : gapAfter;
   };
 
   // Centered Header (Name + optional subtitle + contact)
   drawCentered(data.name.toUpperCase(), bold, nameSize, rgb(0.05, 0.07, 0.12), 1.5);
   if (data.contactLine) {
-    for (const cLine of data.contactLine.split("\n").slice(0, 3)) {
+    for (const cLine of data.contactLine.split("\n").map((l) => l.trim()).filter(Boolean)) {
       drawCentered(cLine, regular, contactSize, rgb(0.25, 0.28, 0.34), 1.5);
     }
   }
-  cursorY -= compactLevel === 1 ? 1.5 : 3;
+  cursorY -= compactLevel >= 1 ? 1.5 : 3;
 
   const splitRoleAndDate = (line: string): { left: string; date: string } | null => {
     const m = line.match(
@@ -1533,12 +1781,12 @@ async function renderCleanAtsPdfPass(
 
   const drawSection = (title: string, lines: string[], isRoleSection = false) => {
     if (!lines.length || stopped) return;
-    if (!ensureSpace(compactLevel === 1 ? 20 : 28)) return;
-    cursorY -= compactLevel === 1 ? 1.5 : 3;
+    if (!ensureSpace(compactLevel >= 1 ? 18 : 28)) return;
+    cursorY -= compactLevel >= 1 ? 1.5 : 3;
     page.drawText(title, { x: marginX, y: cursorY, size: headingSize, font: bold, color: rgb(0.06, 0.08, 0.14) });
-    cursorY -= compactLevel === 1 ? 2.5 : 3;
+    cursorY -= compactLevel >= 1 ? 2.2 : 3;
     page.drawRectangle({ x: marginX, y: cursorY, width: maxW, height: 0.75, color: rgb(0.3, 0.34, 0.4) });
-    cursorY -= compactLevel === 1 ? 8.5 : 10.5;
+    cursorY -= compactLevel >= 1 ? 7.8 : 10.5;
 
     for (const rawLine of lines) {
       if (stopped) return;
@@ -1565,7 +1813,7 @@ async function renderCleanAtsPdfPass(
           }
           page.drawText(safeLeft, { x: marginX, y: cursorY, size: leftFontSize, font: bold, color: rgb(0.08, 0.1, 0.14) });
           page.drawText(safeDate, { x: marginX + maxW - dateW, y: cursorY, size: bodySize, font: italic, color: rgb(0.25, 0.28, 0.34) });
-          cursorY -= compactLevel === 1 ? 10 : 11.5;
+          cursorY -= compactLevel >= 1 ? 9.2 : 11.5;
           continue;
         }
       }
@@ -1574,11 +1822,26 @@ async function renderCleanAtsPdfPass(
     }
   };
 
+  const eduReservePts =
+    singlePageOnly && data.educationLines.length
+      ? 24 + Math.min(3, data.educationLines.length) * (bodySize * lineMult + 4)
+      : 0;
+  if (singlePageOnly && eduReservePts > 0) {
+    reservedFloor = bottomMinY + eduReservePts;
+  }
+
   if (data.summary) drawSection("PROFESSIONAL SUMMARY", [data.summary]);
+  if (data.skillsLine) drawSection("TECHNICAL SKILLS", [data.skillsLine]);
   drawSection("EXPERIENCE", data.experienceLines, true);
   drawSection("KEY PROJECTS", data.projectsLines, true);
   drawSection("CERTIFICATIONS", data.certificationsLines);
-  if (data.skillsLine) drawSection("TECHNICAL SKILLS", [data.skillsLine]);
+  drawSection("ACHIEVEMENTS", data.achievementsLines);
+  drawSection("ADDITIONAL HIGHLIGHTS", data.extraLines);
+
+  if (singlePageOnly && data.educationLines.length) {
+    stopped = false;
+    reservedFloor = bottomMinY;
+  }
   drawSection("EDUCATION", data.educationLines, true);
 
   return { doc, pageCount: doc.getPageCount() };
@@ -1607,16 +1870,17 @@ export async function buildCleanAtsResumePdf(
     return await compactPass.doc.save();
   }
 
-  // Pass 3+: Progressive bullet/summary condensation to fit cleanly onto 1 single page
-  for (let step = 0; step <= 2; step++) {
+  // Pass 3+: Progressive condensation for 2-page & 3-page resumes
+  for (let step = 0; step <= 4; step++) {
+    const compactLvl: 0 | 1 | 2 = step >= 3 ? 2 : 1;
     const trimmed = condenseTemplateDataForOnePage(baseData, step);
-    const trimmedPass = await renderCleanAtsPdfPass(trimmed, 1, false);
+    const trimmedPass = await renderCleanAtsPdfPass(trimmed, compactLvl, false);
     if (trimmedPass.pageCount === 1) {
       return await trimmedPass.doc.save();
     }
   }
 
-  const hardPass = await renderCleanAtsPdfPass(condenseTemplateDataForOnePage(baseData, 2), 1, true);
+  const hardPass = await renderCleanAtsPdfPass(condenseTemplateDataForOnePage(baseData, 4), 2, true);
   return await hardPass.doc.save();
 }
 
