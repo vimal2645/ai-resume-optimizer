@@ -1740,7 +1740,7 @@ app.get("/contact", () =>
 
 app.get("/ats-resume-scanner", () =>
   renderLegalPage(
-    "Free ATS Resume Scanner & Keyword Checker (US & Global)",
+    "Free ATS Resume Scanner & Keyword Checker (Worldwide)",
     [
       {
         heading: "How ATS Resume Scanning Works",
@@ -1765,11 +1765,11 @@ app.get("/ats-resume-scanner", () =>
 
 app.get("/ats-cv-checker", () =>
   renderLegalPage(
-    "ATS CV Checker for Germany, UK & Europe (Lebenslauf & CV)",
+    "Global ATS CV Checker — UK, Europe, Australia, New Zealand, Canada & Worldwide",
     [
       {
-        heading: "Optimizing CVs for European & German Employers",
-        body: "European and German hiring portals (StepStone, XING, LinkedIn Europe, SAP SuccessFactors, Workday EU) evaluate machine-readable single-column CVs for required skills, domain terms, and measurable impact.",
+        heading: "Optimizing CVs & Resumes for Global Employers",
+        body: "Hiring portals worldwide (Workday, Greenhouse, Lever, Seek, StepStone, SAP SuccessFactors, LinkedIn) evaluate machine-readable single-column CVs for required skills, domain terms, and measurable impact across Australia, New Zealand, Canada, UK, Europe, the US, and Asia.",
       },
       {
         heading: "International USD & Global Card Support",
@@ -1783,7 +1783,7 @@ app.get("/ats-cv-checker", () =>
     {
       path: "/ats-cv-checker",
       description:
-        "Free ATS CV checker for Germany, UK, and European job applications (StepStone, Workday, SAP). Check CV keywords and export clean PDFs.",
+        "Free global ATS CV checker for job applications across UK, Europe, Australia, New Zealand, Canada, US, and Asia. Check CV keywords and export clean PDFs.",
     }
   )
 );
